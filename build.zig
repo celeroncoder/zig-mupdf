@@ -879,6 +879,9 @@ pub fn build(b: *std.Build) void {
             },
             .flags = &.{
                 b.fmt("-I{s}", .{b.pathFromRoot(".context/mupdf/include/mupdf")}),
+                // HarfBuzz's debug info is five times the size of the rest
+                // of the library together; keep it for Debug builds only.
+                if (optimize == .Debug) "-g" else "-g0",
                 "-fPIC",
                 "-DNDEBUG",
                 "-w",
@@ -1331,4 +1334,21 @@ pub fn build(b: *std.Build) void {
 
     const text_dump_step = b.step("text-parity-dump", "Dump per-page plain text (args: out_dir [--mode=default|dehyphenate|plain|mupdf] [--password=PW] files)");
     text_dump_step.dependOn(&run_text_dump.step);
+
+    // ============================================
+    // Memory/timing probe for benchmarks/build_options_cost.py
+    // ============================================
+    const options_bench_module = b.createModule(.{
+        .root_source_file = b.path("benchmarks/build_options_bench.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+    });
+    options_bench_module.addImport("mupdf", mupdf_module);
+
+    const options_bench_exe = b.addExecutable(.{
+        .name = "mupdf-build-options-bench",
+        .root_module = options_bench_module,
+    });
+    b.installArtifact(options_bench_exe);
 }

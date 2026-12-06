@@ -13,12 +13,18 @@ const Context = @import("context.zig").Context;
 const document = @import("document.zig");
 const Document = document.Document;
 const TextOptions = document.TextOptions;
+const build_options = @import("build_options");
 
 const corpus_dir = "tests/fixtures/pymupdf_text";
 
-/// Corpus documents whose text is known to differ from PyMuPDF; see "Known
-/// differences" in docs/FEATURE_PARITY.md. Each has its own test below.
-const known_differences = [_][]const u8{ "cjk_not_embedded", "rich_text_no_appearance" };
+/// Corpus documents whose text differs from PyMuPDF unless the build option
+/// in the second field is on; see "Known differences" in
+/// docs/FEATURE_PARITY.md. Each has its own test below.
+const KnownDifference = struct { name: []const u8, fixed_by: bool };
+const known_differences = [_]KnownDifference{
+    .{ .name = "cjk_not_embedded", .fixed_by = build_options.cjk_fonts },
+    .{ .name = "rich_text_no_appearance", .fixed_by = build_options.html },
+};
 
 /// Layout of `<name>.json`. A null page of a variant equals the default page.
 const Golden = struct {
@@ -70,7 +76,7 @@ test "text_pymupdf is byte-identical to PyMuPDF get_text('text') on the corpus" 
         if (!std.mem.endsWith(u8, entry.name, ".json")) continue;
         const stem = entry.name[0 .. entry.name.len - ".json".len];
         for (known_differences) |known| {
-            if (std.mem.eql(u8, stem, known)) continue :next_file;
+            if (!known.fixed_by and std.mem.eql(u8, stem, known.name)) continue :next_file;
         }
 
         var path_buf: [std.fs.max_path_bytes]u8 = undefined;
@@ -262,12 +268,13 @@ test "text_pymupdf works on non-PDF documents" {
 }
 
 // ============================================================================
-// Known differences from PyMuPDF (docs/FEATURE_PARITY.md, "Known differences").
-// These tests pin the difference: when one fails because the output now
-// matches, move the document out of `known_differences` and update the docs.
+// Differences from PyMuPDF that depend on how MuPDF is built
+// (docs/FEATURE_PARITY.md, "Known differences"). With the build option on,
+// the corpus test above requires these documents to match like any other;
+// with it off, the tests below pin what comes out instead.
 // ============================================================================
 
-test "known difference: text in CJK fonts that are not embedded" {
+test "CJK text in fonts that are not embedded: needs -Dcjk-fonts" {
     var ctx = try Context.init();
     defer ctx.deinit();
     var doc = try Document.open(&ctx, corpus_dir ++ "/cjk_not_embedded.pdf");
@@ -281,13 +288,17 @@ test "known difference: text in CJK fonts that are not embedded" {
     const expected = golden.value.text.default[0];
     // PyMuPDF decodes the CJK lines with its bundled Droid Sans Fallback.
     try testing.expect(std.mem.startsWith(u8, expected, latin ++ "简体中文 china-s 非嵌入\n"));
-    // This build has no CJK font to stand in, MuPDF falls back to a Latin
-    // font and the two-byte codes come out as single bytes.
-    try testing.expect(std.mem.startsWith(u8, text, latin));
-    try testing.expect(std.mem.indexOf(u8, text, "简体中文") == null);
+    if (build_options.cjk_fonts) {
+        try testing.expectEqualStrings(expected, text);
+    } else {
+        // No CJK font to stand in: MuPDF falls back to a Latin font and the
+        // two-byte codes come out as single bytes.
+        try testing.expect(std.mem.startsWith(u8, text, latin));
+        try testing.expect(std.mem.indexOf(u8, text, "简体中文") == null);
+    }
 }
 
-test "known difference: fields without an appearance stream that need rich text layout" {
+test "fields without an appearance stream that need rich text layout: needs -Dhtml" {
     var ctx = try Context.init();
     defer ctx.deinit();
     var doc = try Document.open(&ctx, corpus_dir ++ "/rich_text_no_appearance.pdf");
@@ -298,9 +309,14 @@ test "known difference: fields without an appearance stream that need rich text 
     const text = try pymupdfText(&doc, 0, TextOptions.pymupdf);
     defer testing.allocator.free(text);
     const shared = "Page text above the fields\nFree text with a default style\n";
+    const expected = golden.value.text.default[0];
     // PyMuPDF lays out the field's rich value (/RV) with MuPDF's HTML engine.
-    try testing.expectEqualStrings(shared ++ "Rich value line one\nand line two\n", golden.value.text.default[0]);
-    // That engine is compiled out here, so the field shows its plain value.
-    try testing.expect(std.mem.startsWith(u8, text, shared));
-    try testing.expect(std.mem.indexOf(u8, text, "Rich value") == null);
+    try testing.expectEqualStrings(shared ++ "Rich value line one\nand line two\n", expected);
+    if (build_options.html) {
+        try testing.expectEqualStrings(expected, text);
+    } else {
+        // Without that engine the field shows its plain value.
+        try testing.expect(std.mem.startsWith(u8, text, shared));
+        try testing.expect(std.mem.indexOf(u8, text, "Rich value") == null);
+    }
 }

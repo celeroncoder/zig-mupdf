@@ -49,6 +49,13 @@ fz_stext_page *mupdf_shim_new_stext_page_unrotated(fz_context *ctx, fz_page *pag
  * box overlaps the text page's mediabox. Never throws. */
 fz_rect mupdf_shim_pymupdf_char_bbox(fz_context *ctx, const fz_stext_line *line, const fz_stext_char *ch);
 
+/* Lay out a reflowable document (EPUB, HTML, FB2, ...) with the page size
+ * and font size PyMuPDF applies when it opens one: 400 x 600 points, 11 point
+ * text. MuPDF's own default is 420 x 595 at 12 points, which wraps lines
+ * elsewhere. Does nothing for other documents (PDF, XPS, images, ...).
+ * Returns 0 on success, -1 on error. */
+int mupdf_shim_layout_like_pymupdf(fz_context *ctx, fz_document *doc);
+
 /* Text inside a rectangle as a newly allocated, NUL-terminated UTF-8 string.
  * Returns NULL on error. Free with mupdf_shim_free. */
 char *mupdf_shim_stext_copy_rect(fz_context *ctx, fz_stext_page *text, fz_rect area, int crlf);

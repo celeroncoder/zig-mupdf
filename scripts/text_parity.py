@@ -795,13 +795,22 @@ def gen_rich_text_no_appearance():
     return data
 
 
-# Documents whose text differs from PyMuPDF for a known reason (see "Known
-# differences" in docs/FEATURE_PARITY.md). `check` reports them without
-# failing, and fails if one of them starts to match.
+# Corpus documents whose text differs from PyMuPDF unless zig-mupdf is built
+# with the named option (see "Known differences" in docs/FEATURE_PARITY.md):
+# name -> (build option that removes the difference, reason). `check` reports
+# them without failing when the option is off, and fails if the document
+# matches although the option is off or differs although it is on.
 KNOWN_DIFFERENCES = {
-    "cjk_not_embedded.pdf": "no CJK fallback font in the build",
-    "rich_text_no_appearance.pdf": "no rich text layout (HTML engine) in the build",
+    "cjk_not_embedded.pdf": ("cjk_fonts", "no CJK fallback font in the build (-Dcjk-fonts=false)"),
+    "rich_text_no_appearance.pdf": ("html", "no rich text layout in the build (-Dhtml=false)"),
 }
+
+
+def build_features(dump_bin):
+    """Build options of the dump binary, e.g. {"cjk_fonts": True, "html": False}."""
+    out = subprocess.run([dump_bin, "--features"], capture_output=True, text=True, check=True).stdout
+    return {key: value == "1" for key, value in (line.split("=") for line in out.split())}
+
 
 GENERATORS = {
     "columns": gen_columns,
@@ -927,7 +936,8 @@ def describe(pages):
 def check(paths, dump_bin, verbose):
     if not os.path.exists(dump_bin):
         sys.exit(f"{dump_bin} not found: run `zig build -Doptimize=ReleaseFast` first")
-    print(f"PyMuPDF {pymupdf.VersionBind}, MuPDF {pymupdf.mupdf_version}; {len(paths)} documents")
+    features = build_features(dump_bin)
+    print(f"PyMuPDF {pymupdf.VersionBind}, MuPDF {pymupdf.mupdf_version}; {len(paths)} documents; zig-mupdf built with " + ", ".join(f"{k}={'on' if v else 'off'}" for k, v in features.items()))
     failures = 0
     totals = {v: [0, 0] for v in VARIANTS}
     rows = []
@@ -935,7 +945,9 @@ def check(paths, dump_bin, verbose):
     zig = {variant: zig_output(paths, variant, dump_bin) for variant in VARIANTS}
     for path in paths:
         name = os.path.relpath(path, ROOT) if path.startswith(ROOT) else path
-        known = KNOWN_DIFFERENCES.get(os.path.basename(path)) if os.path.dirname(path) == GOLDEN_DIR else None
+        option, known = KNOWN_DIFFERENCES.get(os.path.basename(path), (None, None)) if os.path.dirname(path) == GOLDEN_DIR else (None, None)
+        if option and features[option]:
+            known = None  # built with the option: must match like any other
         cells = []
         differs = False
         for variant in VARIANTS:
@@ -971,7 +983,7 @@ def check(paths, dump_bin, verbose):
                 notes.append(f"known difference, {name}: {known}")
             else:
                 failures += 1
-                notes.append(f"FAIL {name} now matches: remove it from KNOWN_DIFFERENCES and from the docs")
+                notes.append(f"FAIL {name} matches although {option} is off: update KNOWN_DIFFERENCES and the docs")
         rows.append((name, cells))
     width = max(len(r[0]) for r in rows)
     print(f"{'document':<{width}}  " + "  ".join(f"{v:<12}" for v in VARIANTS))

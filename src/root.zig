@@ -122,6 +122,10 @@ pub const SpanIterator = @import("text_modes.zig").SpanIterator;
 // Parallel batch operations (multi-threaded text extraction / rendering)
 pub const batch = @import("batch.zig");
 
+/// How the bundled MuPDF was built (`zig build -Dcjk-fonts=... -Dhtml=...`):
+/// `build_options.cjk_fonts` and `build_options.html`.
+pub const build_options = @import("build_options");
+
 // Error handling
 pub const Error = @import("error.zig").Error;
 pub const formatError = @import("error.zig").format;
