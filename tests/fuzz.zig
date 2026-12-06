@@ -3,8 +3,9 @@
 //! Takes the PDFs in tests/fixtures/, applies random byte-level mutations and
 //! runs every mutant through open -> count -> metadata -> load page -> bound ->
 //! hasDrawings (aborts the page run at the first path) -> countDrawings ->
-//! text -> render -> PNG. Any MuPDF exception that escapes a fz_try aborts the
-//! process (exit 1), so simply finishing the loop is the pass criterion.
+//! text -> image list -> image extraction -> render -> PNG. Any MuPDF
+//! exception that escapes a fz_try aborts the process (exit 1), so simply
+//! finishing the loop is the pass criterion.
 //!
 //! Usage:
 //!   zig build fuzz -- [iterations] [seed] [corpus_dir]
@@ -15,6 +16,7 @@ const mupdf = @import("mupdf");
 
 const max_pages_per_doc = 3;
 const max_render_pixels: f32 = 2_000_000;
+const max_images_per_page = 8;
 
 var quiet_messages: usize = 0;
 
@@ -80,6 +82,12 @@ fn exercise(ctx: *mupdf.Context, data: []const u8, alloc: std.mem.Allocator) voi
     var meta = doc.getAllMetadata(alloc) catch null;
     if (meta) |*m| m.deinit();
 
+    // extractImage on arbitrary xrefs: out of range, non-images, broken streams.
+    for ([_]i32{ -1, 0, 1, 2, 3, 5, 8, 13, 100000 }) |xref| {
+        var img = doc.extractImage(alloc, xref) catch continue;
+        img.deinit(alloc);
+    }
+
     const count = val(doc.pageCount()) orelse return;
     var i: i32 = 0;
     while (i < @min(count, max_pages_per_doc)) : (i += 1) {
@@ -95,6 +103,15 @@ fn exercise(ctx: *mupdf.Context, data: []const u8, alloc: std.mem.Allocator) voi
         _ = val(page.countDrawings());
 
         if (page.getText(alloc)) |text| alloc.free(text) else |_| {}
+
+        if (page.getImages(alloc)) |images| {
+            defer alloc.free(images);
+            for (images[0..@min(images.len, max_images_per_page)]) |info| {
+                _ = info.colorspace.len + info.alt_colorspace.len + info.ref_name.len + info.filter.len;
+                var img = doc.extractImage(alloc, info.xref) catch continue;
+                img.deinit(alloc);
+            }
+        } else |_| {}
 
         const area = @abs(b.width() * b.height());
         const scale: f32 = 0.25;
