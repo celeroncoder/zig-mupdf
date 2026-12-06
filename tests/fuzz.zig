@@ -1,6 +1,6 @@
 //! Mutation fuzz loop for zig-mupdf.
 //!
-//! Takes the PDFs in tests/fixtures/, applies random byte-level mutations and
+//! Takes the documents in tests/fixtures/, applies random byte-level mutations and
 //! runs every mutant through open -> count -> metadata -> load page -> bound ->
 //! hasDrawings (aborts the page run at the first path) -> countDrawings ->
 //! text -> image list -> image extraction -> render -> PNG. Any MuPDF
@@ -153,7 +153,10 @@ pub fn main() !void {
     defer dir.close();
     var it = dir.iterate();
     while (try it.next()) |entry| {
-        if (entry.kind != .file or !std.mem.endsWith(u8, entry.name, ".pdf")) continue;
+        // Every file counts, not only PDFs: MuPDF picks the format from the
+        // content, so an upload declared as PDF can be an SVG or, in a
+        // `-Dhtml` build, an EPUB or HTML document (tests/fixtures/formats).
+        if (entry.kind != .file or entry.name[0] == '.' or std.mem.endsWith(u8, entry.name, ".json")) continue;
         try corpus.append(alloc, try dir.readFileAlloc(alloc, entry.name, 16 << 20));
     }
     std.mem.sort([]u8, corpus.items, {}, struct {

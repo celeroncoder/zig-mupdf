@@ -75,12 +75,17 @@ def sizes(prefix):
     }
 
 
-def status_kb(pid, key):
+def memory(pid):
+    """Resident memory of a process in kB: all of it, the process's own part
+    (anonymous) and the part that is pages of the executable (file)."""
+    keys = {"VmRSS:": "rss_kb", "RssAnon:": "anon_kb", "RssFile:": "file_kb", "VmHWM:": "peak_kb"}
+    out = {}
     with open(f"/proc/{pid}/status") as f:
         for line in f:
-            if line.startswith(key):
-                return int(line.split()[1])
-    return 0
+            key = line.split()[0]
+            if key in keys:
+                out[keys[key]] = int(line.split()[1])
+    return out
 
 
 def multipart(data):
@@ -93,8 +98,9 @@ def multipart(data):
 
 
 def server_memory(prefix, docs):
-    """Idle RSS of the server, then RSS and high-water mark after each
-    document has been sent to /text-all three times."""
+    """Memory of the server when idle, then after each document has been
+    sent to /text-all three times (the documents are sent one after the
+    other to the same server, so the numbers accumulate)."""
     proc = subprocess.Popen([os.path.join(prefix, "bin", "mupdf-server"), str(PORT), "--workers", "2"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
         for _ in range(100):
@@ -107,7 +113,7 @@ def server_memory(prefix, docs):
             except OSError:
                 time.sleep(0.05)
         time.sleep(0.3)
-        result = {"idle_rss_kb": status_kb(proc.pid, "VmRSS:")}
+        result = {"idle": memory(proc.pid)}
         for doc in docs:
             with open(doc, "rb") as f:
                 body, content_type = multipart(f.read())
@@ -119,7 +125,7 @@ def server_memory(prefix, docs):
                 conn.close()
                 if response.status != 200:
                     raise RuntimeError(f"/text-all {doc}: HTTP {response.status}")
-            result[os.path.basename(doc)] = {"rss_kb": status_kb(proc.pid, "VmRSS:"), "hwm_kb": status_kb(proc.pid, "VmHWM:")}
+            result[os.path.basename(doc)] = memory(proc.pid)
         return result
     finally:
         proc.terminate()
@@ -178,18 +184,24 @@ def main():
         cells = [f"{mb(r['size'][k])} ({(r['size'][k] - base['size'][k]) / 1e6:+.2f})" for k in ("lib_bytes", "server_bytes", "server_stripped_bytes")]
         print(f"{name:<10} " + " ".join(f"{c:>18}" for c in cells))
 
-    print("\nServer (2 workers) resident memory, MB")
     names = [os.path.basename(d) for d in docs]
-    print(f"{'build':<10} {'idle':>8} " + " ".join(f"{'peak after ' + n[:22]:>34}" for n in names))
+    mem = lambda m: f"{kb(m['rss_kb'])} ({kb(m['anon_kb'])} + {kb(m['file_kb'])})"
+    print("\nResident memory below is 'total (own + executable pages)' in MB: 'own' is heap and")
+    print("stacks; 'executable pages' are code and built-in data read from the binary, which the")
+    print("kernel can drop and which processes running the same binary share.")
+
+    print("\nServer, 2 workers, documents sent to /text-all one after the other")
+    print(f"{'build':<10} {'idle':>19} " + " ".join(f"{'after ' + n[:21]:>27}" for n in names) + f" {'high-water mark':>16}")
     for name, r in results.items():
-        print(f"{name:<10} {kb(r['server']['idle_rss_kb']):>8} " + " ".join(f"{kb(r['server'][n]['hwm_kb']):>34}" for n in names))
+        s = r["server"]
+        print(f"{name:<10} {mem(s['idle']):>19} " + " ".join(f"{mem(s[n]):>27}" for n in names) + f" {kb(s[names[-1]]['peak_kb']):>16}")
 
     for n in names:
-        print(f"\nIn-process, {n}: resident memory in MB, median time in ms")
-        print(f"{'build':<10} {'idle':>7} {'after text':>11} {'after render':>13} {'peak':>7} {'text ms':>9} {'render ms':>10} {'text bytes':>11}")
+        print(f"\nIn-process, {n}")
+        print(f"{'build':<10} {'idle':>17} {'after text':>19} {'after render':>19} {'peak':>6} {'text ms':>9} {'first text ms':>14} {'render ms':>10} {'text bytes':>11}")
         for name, r in results.items():
             p = r["library"][n]
-            print(f"{name:<10} {kb(p['idle_rss_kb']):>7} {kb(p['rss_after_text_kb']):>11} {kb(p['rss_after_render_kb']):>13} {kb(p['peak_rss_kb']):>7} {p['text_ms']:>9.2f} {p['render_ms']:>10.2f} {int(p['text_bytes']):>11}")
+            print(f"{name:<10} {mem(p['idle']):>17} {mem(p['text']):>19} {mem(p['render']):>19} {kb(p['peak_rss_kb']):>6} {p['text_ms']:>9.2f} {p['first_text_ms']:>14.2f} {p['render_ms']:>10.2f} {int(p['text_bytes']):>11}")
 
 
 if __name__ == "__main__":

@@ -3,32 +3,51 @@
 //!
 //!   mupdf-build-options-bench <file> [--iters N] [--scale S]
 //!
-//! Prints one JSON line:
-//!   idle_rss_kb          resident memory after creating the context, before
-//!                        the file is read or opened
-//!   text_ms              median time to extract the text of every page
-//!                        (PyMuPDF-layout text with PyMuPDF's options, which
-//!                        also draws annotations and form fields)
-//!   render_ms            median time to render page 0 at --scale
-//!   rss_after_text_kb    resident memory once the text loop is done
-//!   rss_after_render_kb  the same after the render loop
-//!   peak_rss_kb          high-water mark of the whole process
-//!   text_bytes           length of the text, to check builds agree
+//! Prints one JSON line. Memory is sampled at three points: `idle` (context
+//! created, file not yet opened), `text` (after extracting the text of every
+//! page --iters times, as PyMuPDF-layout text with PyMuPDF's options, which
+//! also draws annotations and form fields) and `render` (after rendering
+//! page 0 at --scale --iters times). Each sample has
+//!   rss_kb   resident memory
+//!   anon_kb  the part that is the process's own (heap, stacks, written data)
+//!   file_kb  the part that is pages of the executable read from disk: code
+//!            and constant data such as built-in fonts. The kernel can drop
+//!            and re-read these, and processes running the same binary
+//!            share them.
+//! Also: text_ms / render_ms (median of the iterations), first_text_ms (the
+//! first iteration, which pays for loading fonts), peak_rss_kb (high-water
+//! mark) and text_bytes (to check that builds agree on the text).
 //!
-//! Resident memory is read from /proc/self/statm (Linux); 0 elsewhere.
+//! Memory is read from /proc/self/status (Linux); 0 elsewhere.
 
 const std = @import("std");
 const mupdf = @import("mupdf");
 
 const alloc = std.heap.c_allocator;
 
-fn rssKb() u64 {
-    var buf: [128]u8 = undefined;
-    const data = std.fs.cwd().readFile("/proc/self/statm", &buf) catch return 0;
-    var fields = std.mem.tokenizeScalar(u8, data, ' ');
-    _ = fields.next();
-    const pages = std.fmt.parseInt(u64, fields.next() orelse return 0, 10) catch return 0;
-    return pages * std.heap.pageSize() / 1024;
+const Memory = struct { rss_kb: u64 = 0, anon_kb: u64 = 0, file_kb: u64 = 0, peak_kb: u64 = 0 };
+
+fn memory() Memory {
+    var buf: [4096]u8 = undefined;
+    const data = std.fs.cwd().readFile("/proc/self/status", &buf) catch return .{};
+    var m = Memory{};
+    var lines = std.mem.tokenizeScalar(u8, data, '\n');
+    while (lines.next()) |line| {
+        const field: *u64 = if (std.mem.startsWith(u8, line, "VmRSS:"))
+            &m.rss_kb
+        else if (std.mem.startsWith(u8, line, "RssAnon:"))
+            &m.anon_kb
+        else if (std.mem.startsWith(u8, line, "RssFile:"))
+            &m.file_kb
+        else if (std.mem.startsWith(u8, line, "VmHWM:"))
+            &m.peak_kb
+        else
+            continue;
+        var parts = std.mem.tokenizeAny(u8, line, " \t");
+        _ = parts.next();
+        field.* = std.fmt.parseInt(u64, parts.next() orelse "0", 10) catch 0;
+    }
+    return m;
 }
 
 fn median(values: []f64) f64 {
@@ -54,7 +73,7 @@ pub fn main() !void {
     defer ctx.deinit();
     mupdf.c.c.fz_set_warning_callback(ctx.ptr, null, null);
     mupdf.c.c.fz_set_error_callback(ctx.ptr, null, null);
-    const idle_rss = rssKb();
+    const idle = memory();
 
     var doc = try mupdf.Document.open(&ctx, args[1]);
     defer doc.deinit();
@@ -62,7 +81,8 @@ pub fn main() !void {
 
     const text_times = try alloc.alloc(f64, iters);
     var text_bytes: usize = 0;
-    for (text_times) |*t| {
+    var first_text_ms: f64 = 0;
+    for (text_times, 0..) |*t, iteration| {
         var timer = try std.time.Timer.start();
         text_bytes = 0;
         var n: i32 = 0;
@@ -74,8 +94,9 @@ pub fn main() !void {
             alloc.free(text);
         }
         t.* = @as(f64, @floatFromInt(timer.read())) / 1e6;
+        if (iteration == 0) first_text_ms = t.*;
     }
-    const rss_after_text = rssKb();
+    const after_text = memory();
 
     const render_times = try alloc.alloc(f64, iters);
     for (render_times) |*t| {
@@ -86,17 +107,16 @@ pub fn main() !void {
         pix.deinit();
         t.* = @as(f64, @floatFromInt(timer.read())) / 1e6;
     }
-    const rss_after_render = rssKb();
+    const after_render = memory();
 
-    var out: [512]u8 = undefined;
-    try std.fs.File.stdout().writeAll(try std.fmt.bufPrint(&out, "{{\"pages\":{d},\"idle_rss_kb\":{d},\"text_ms\":{d:.4},\"render_ms\":{d:.4},\"rss_after_text_kb\":{d},\"rss_after_render_kb\":{d},\"peak_rss_kb\":{d},\"text_bytes\":{d}}}\n", .{
-        pages,
-        idle_rss,
-        median(text_times),
-        median(render_times),
-        rss_after_text,
-        rss_after_render,
-        std.posix.getrusage(std.posix.rusage.SELF).maxrss,
-        text_bytes,
+    var out: [1024]u8 = undefined;
+    try std.fs.File.stdout().writeAll(try std.fmt.bufPrint(&out, "{{\"pages\":{d},\"text_ms\":{d:.4},\"first_text_ms\":{d:.4},\"render_ms\":{d:.4},\"text_bytes\":{d},\"peak_rss_kb\":{d}," ++
+        "\"idle\":{{\"rss_kb\":{d},\"anon_kb\":{d},\"file_kb\":{d}}}," ++
+        "\"text\":{{\"rss_kb\":{d},\"anon_kb\":{d},\"file_kb\":{d}}}," ++
+        "\"render\":{{\"rss_kb\":{d},\"anon_kb\":{d},\"file_kb\":{d}}}}}\n", .{
+        pages,                median(text_times),    first_text_ms,         median(render_times), text_bytes, after_render.peak_kb,
+        idle.rss_kb,          idle.anon_kb,          idle.file_kb,
+        after_text.rss_kb,    after_text.anon_kb,    after_text.file_kb,
+        after_render.rss_kb,  after_render.anon_kb,  after_render.file_kb,
     }));
 }

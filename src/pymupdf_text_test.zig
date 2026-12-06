@@ -79,34 +79,80 @@ test "text_pymupdf is byte-identical to PyMuPDF get_text('text') on the corpus" 
             if (!known.fixed_by and std.mem.eql(u8, stem, known.name)) continue :next_file;
         }
 
-        var path_buf: [std.fs.max_path_bytes]u8 = undefined;
-        const golden = try loadGoldenFile(try std.fmt.bufPrint(&path_buf, "{s}/{s}", .{ corpus_dir, entry.name }));
-        defer golden.deinit();
-        const text = golden.value.text;
-
-        var doc = try Document.open(&ctx, try std.fmt.bufPrint(&path_buf, "{s}/{s}.pdf", .{ corpus_dir, stem }));
-        defer doc.deinit();
-        try testing.expectEqual(text.default.len, @as(usize, @intCast(try doc.pageCount())));
-
-        var dehyphenate = TextOptions.pymupdf;
-        dehyphenate.dehyphenate = true;
-        var plain = TextOptions.pymupdf;
-        plain.preserve_ligatures = false;
-        plain.preserve_whitespace = false;
-
-        for (text.default, text.dehyphenate, text.plain, 0..) |default, dehyphenated, plain_text, n| {
-            errdefer std.debug.print("\nmismatch in {s}.pdf, page {d}\n", .{ stem, n });
-            try expectPage(&doc, n, TextOptions.pymupdf, default);
-            try expectPage(&doc, n, dehyphenate, dehyphenated orelse default);
-            try expectPage(&doc, n, plain, plain_text orelse default);
-            pages += 1;
-        }
+        var json_buf: [std.fs.max_path_bytes]u8 = undefined;
+        var doc_buf: [std.fs.max_path_bytes]u8 = undefined;
+        pages += try expectDocumentMatchesGolden(
+            &ctx,
+            try std.fmt.bufPrint(&doc_buf, "{s}/{s}.pdf", .{ corpus_dir, stem }),
+            try std.fmt.bufPrint(&json_buf, "{s}/{s}", .{ corpus_dir, entry.name }),
+        );
         documents += 1;
     }
 
     // The corpus must not silently go missing.
     try testing.expect(documents >= 14);
     try testing.expect(pages >= 65);
+}
+
+/// Compare every page of a document, in the three flag settings, with the
+/// PyMuPDF output stored in `json_path`. Returns the number of pages.
+fn expectDocumentMatchesGolden(ctx: *Context, doc_path: []const u8, json_path: []const u8) !usize {
+    const golden = try loadGoldenFile(json_path);
+    defer golden.deinit();
+    const text = golden.value.text;
+
+    var doc = try Document.open(ctx, doc_path);
+    defer doc.deinit();
+    try testing.expectEqual(text.default.len, @as(usize, @intCast(try doc.pageCount())));
+
+    var dehyphenate = TextOptions.pymupdf;
+    dehyphenate.dehyphenate = true;
+    var plain = TextOptions.pymupdf;
+    plain.preserve_ligatures = false;
+    plain.preserve_whitespace = false;
+
+    for (text.default, text.dehyphenate, text.plain, 0..) |default, dehyphenated, plain_text, n| {
+        errdefer std.debug.print("\nmismatch in {s}, page {d}\n", .{ doc_path, n });
+        try expectPage(&doc, n, TextOptions.pymupdf, default);
+        try expectPage(&doc, n, dehyphenate, dehyphenated orelse default);
+        try expectPage(&doc, n, plain, plain_text orelse default);
+    }
+    return text.default.len;
+}
+
+test "reflowable documents (HTML, EPUB, FB2, TXT) give PyMuPDF's pages and text: needs -Dhtml" {
+    // Without the HTML engine these formats do not open at all (see the
+    // format matrix test in document.zig).
+    if (!build_options.html) return error.SkipZigTest;
+
+    var ctx = try Context.init();
+    defer ctx.deinit();
+
+    // PyMuPDF lays a reflowable document out at 400 x 600 points with 11 point
+    // text when it opens it; `Document.open` does the same.
+    const dir = corpus_dir ++ "/reflowable/";
+    inline for (.{ "wrapped.html", "wrapped.epub", "wrapped.fb2", "wrapped.txt" }) |name| {
+        _ = try expectDocumentMatchesGolden(&ctx, dir ++ name, dir ++ name ++ ".json");
+
+        var doc = try Document.open(&ctx, dir ++ name);
+        defer doc.deinit();
+        var page = try doc.loadPage(0);
+        defer page.deinit();
+        const bounds = try page.bounds();
+        try testing.expectApproxEqAbs(@as(f32, 400), bounds.x1 - bounds.x0, 0.01);
+        try testing.expectApproxEqAbs(@as(f32, 600), bounds.y1 - bounds.y0, 0.01);
+    }
+
+    // The same from memory, the way the server opens an upload: MuPDF picks
+    // the format from the content even when the caller says PDF.
+    const bytes = try std.fs.cwd().readFileAlloc(testing.allocator, dir ++ "wrapped.epub", 1 << 20);
+    defer testing.allocator.free(bytes);
+    var doc = try Document.openFromMemory(&ctx, bytes, "application/pdf");
+    defer doc.deinit();
+    const golden = try loadGoldenFile(dir ++ "wrapped.epub.json");
+    defer golden.deinit();
+    try testing.expect(!doc.isPdf());
+    try expectPage(&doc, 0, TextOptions.pymupdf, golden.value.text.default[0]);
 }
 
 test "text_pymupdf: a line per line, no separator between blocks, on the repository fixtures" {
