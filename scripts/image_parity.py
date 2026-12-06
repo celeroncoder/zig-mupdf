@@ -11,6 +11,7 @@ every extract_image field must be equal, and the image bytes must be
 identical. When bytes differ, the pixels of both are decoded and compared;
 that is reported separately (still a mismatch for passthrough formats).
 
+Set IMAGE_PARITY_PASSWORD to open encrypted files on both sides.
 Exit status is non-zero on any mismatch.
 """
 import argparse
@@ -59,7 +60,9 @@ def pymupdf_side(path):
     except Exception:
         rec["open_error"] = True
         return rec, {}
-    if doc.needs_pass:
+    if doc.needs_pass and os.environ.get("IMAGE_PARITY_PASSWORD"):
+        doc.authenticate(os.environ["IMAGE_PARITY_PASSWORD"])
+    if doc.is_encrypted:  # still locked
         rec["encrypted"] = True
         return rec, {}
     pages, xrefs = [], []

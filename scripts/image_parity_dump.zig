@@ -3,6 +3,7 @@
 //! `page.get_images(full=True)` and `doc.extract_image(xref)`.
 //!
 //! Usage: zig build image-parity-dump -- <out_dir> <file.pdf>...
+//! Set IMAGE_PARITY_PASSWORD to authenticate encrypted files.
 //! Writes each extracted image to <out_dir>/<file index>_<xref>.<ext>.
 
 const std = @import("std");
@@ -48,7 +49,13 @@ pub fn main() !void {
             continue;
         };
         defer doc.deinit();
-        if (doc.needsPassword() catch true) {
+        // needsPassword() after authenticate() would discard the key, so
+        // only one of the two is called.
+        const locked = if (std.posix.getenv("IMAGE_PARITY_PASSWORD")) |pw|
+            !(doc.authenticate(pw) catch false)
+        else
+            doc.needsPassword() catch true;
+        if (locked) {
             try out.writeAll(",\"encrypted\":true}\n");
             continue;
         }

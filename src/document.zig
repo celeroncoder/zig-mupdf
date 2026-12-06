@@ -892,7 +892,8 @@ pub const Document = struct {
     /// (JPEG, JPX, ...) and otherwise re-encodes it the way PyMuPDF does
     /// (PNG; CMYK JPEG becomes an inverted-CMYK JPEG at quality 95), so the
     /// bytes match PyMuPDF's. `InvalidArgument` if `xref` is out of range or
-    /// not an image. Free the result with `deinit(allocator)`.
+    /// not an image. Free the result with `deinit(allocator)`. Authenticate
+    /// encrypted documents first.
     pub fn extractImage(self: *Self, allocator: std.mem.Allocator, xref: i32) Error!ExtractedImage {
         return image_api.extractImage(self, allocator, xref);
     }

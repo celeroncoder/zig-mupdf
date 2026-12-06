@@ -124,8 +124,10 @@ pub const ExtractedImage = struct {
 
 /// `Document.extractImage` implementation.
 pub fn extractImage(doc: *Document, allocator: std.mem.Allocator, xref: i32) Error!ExtractedImage {
+    // No needsPassword() check here: MuPDF answers it by retrying the empty
+    // password, which discards the key of an earlier authenticate() and
+    // breaks decryption of every stream read afterwards.
     const pdf_doc = doc.asPdf() orelse return Error.NotAPdf;
-    if (try doc.needsPassword()) return Error.NeedsPassword;
     const ctx = doc.ctx.ptr;
 
     var out: c.c.mupdf_shim_extracted_image = undefined;

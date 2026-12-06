@@ -260,3 +260,31 @@ test "getImages and extractImage report allocation failure" {
         try testing.expectError(Error.OutOfMemory, doc.extractImage(f.allocator(), 1));
     }
 }
+
+test "extractImage on an authenticated encrypted document returns the decrypted bytes" {
+    var ctx = try Context.init();
+    defer ctx.deinit();
+    var plain = try Document.open(&ctx, mixed_pdf);
+    defer plain.deinit();
+    const encrypted = try plain.saveToMemory(testing.allocator, .{
+        .encryption = .aes_256,
+        .owner_password = "o",
+        .user_password = "u",
+    });
+    defer testing.allocator.free(encrypted);
+
+    var doc = try Document.openFromMemory(&ctx, encrypted, "application/pdf");
+    defer doc.deinit();
+    try testing.expect(try doc.needsPassword());
+    try testing.expect(try doc.authenticate("u"));
+    // Do not call needsPassword() from here on: MuPDF retries the empty
+    // password, which discards the key.
+    for ([_]i32{ 1, 3, 4, 7 }) |xref| {
+        var want = try plain.extractImage(testing.allocator, xref);
+        defer want.deinit(testing.allocator);
+        var got = try doc.extractImage(testing.allocator, xref);
+        defer got.deinit(testing.allocator);
+        try testing.expectEqualStrings(want.ext, got.ext);
+        try testing.expectEqualSlices(u8, want.image, got.image);
+    }
+}
