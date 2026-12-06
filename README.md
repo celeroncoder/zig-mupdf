@@ -25,13 +25,13 @@ High-performance PDF processing library for Zig, wrapping the [MuPDF](https://mu
 ```bash
 git clone --recurse-submodules https://github.com/celeroncoder/zig-mupdf.git
 cd zig-mupdf
-zig build test          # Run 215 tests
+zig build test          # Run 216 tests
 zig build run -- examples/example.pdf   # Run pdf-info example
 ```
 
 ## Supported formats
 
-The build compiles a trimmed MuPDF (see the `mupdf_cflags` in `build.zig`):
+The build compiles a trimmed MuPDF (see the `mupdf_cflags` in `build.zig`). The formats marked `-Dhtml` come with MuPDF's HTML engine, which is built by default and can be left out (see [Build options](#building-from-source) and [docs/BUILD_OPTIONS.md](docs/BUILD_OPTIONS.md)):
 
 | Format | Supported | Notes |
 |---|:---:|---|
@@ -40,18 +40,23 @@ The build compiles a trimmed MuPDF (see the `mupdf_cflags` in `build.zig`):
 | SVG | ✅ | |
 | CBZ | ✅ | Also CBT, ZIP and TAR archives of images (no CBR/RAR) |
 | Images | ✅ | PNG, JPEG, JPEG 2000, TIFF, BMP, GIF, PNM, PSD, JBIG2 (JPEG XR is not available) |
-| EPUB | ❌ | Compiled out (`FZ_ENABLE_EPUB=0`, needs the HTML engine + HarfBuzz) |
-| HTML | ❌ | HTML/XHTML compiled out (`FZ_ENABLE_HTML=0`) |
-| TXT | ❌ | Compiled out (`FZ_ENABLE_TXT=0`) |
-| FB2 | ❌ | FictionBook compiled out (`FZ_ENABLE_FB2=0`); MOBI likewise (`FZ_ENABLE_MOBI=0`) |
-| Office | ❌ | DOCX/XLSX/PPTX/ODT compiled out (`FZ_ENABLE_OFFICE=0`) |
+| EPUB | ✅ `-Dhtml` | |
+| HTML | ✅ `-Dhtml` | HTML and XHTML |
+| TXT | ✅ `-Dhtml` | |
+| FB2 | ✅ `-Dhtml` | FictionBook; MOBI likewise |
+| Office | ✅ `-Dhtml` | DOCX, XLSX, PPTX, HWPX: text content only, as in MuPDF |
+| Markdown | ❌ | Needs cmark-gfm, which is not vendored (`FZ_ENABLE_MD=0`) |
 
-Unsupported formats fail in `Document.open` / `openFromMemory` with `error.OpenFailed`.
+EPUB, HTML, FB2, MOBI, TXT and Office documents are reflowable: they are laid out at 400 x 600 points with 11 point text, the size PyMuPDF uses, and there is no API yet to choose another.
+
+Unsupported formats fail in `Document.open` / `openFromMemory` with `error.OpenFailed`; so do the `-Dhtml` formats in a build with `-Dhtml=false`.
+
+MuPDF recognises a format by the content of the file, not by the type the caller names. An upload declared as PDF that is really an SVG, an image or (with `-Dhtml`) an EPUB or HTML document is opened as what it is, by the library and by the HTTP server alike.
 
 Other trimmed features:
 
-- **Fonts:** only the 14 standard PDF fonts (URW Base14 clones) are built in. The Noto fallback fonts and the CJK fonts are compiled out (`-DTOFU -DTOFU_CJK`). PDFs that *embed* their fonts (the common case) render and extract correctly in any script. Text drawn with a **non-embedded** CJK, Arabic, Devanagari or other non-Latin font has no fallback font, so it renders as blank/missing glyphs. Text extraction still returns the Unicode if the font carries a `ToUnicode` map or a standard encoding. The exception is a non-embedded CJK font that relies on a predefined CMap (`UniGB-UTF16-H`, `90ms-RKSJ-H`, ...): without a CJK font to stand in, MuPDF cannot load it and its text is extracted as wrong characters (see "Known differences" in [docs/FEATURE_PARITY.md](docs/FEATURE_PARITY.md#plain-text-parity-with-pymupdf)).
-- **HarfBuzz text shaping:** not compiled. It is only needed for laying out reflowable formats (HTML/EPUB) and some annotation/form appearance generation, not for rendering existing PDF content.
+- **Fonts:** built in are the 14 standard PDF fonts (URW Base14 clones), the Droid Sans Fallback CJK font (`-Dcjk-fonts`, on by default) and, with the HTML engine, Charis SIL. The Noto fallback fonts for other scripts are compiled out. PDFs that *embed* their fonts (the common case) render and extract correctly in any script, and so does CJK text in a font that is not embedded. Text drawn with a **non-embedded** Arabic, Devanagari or other non-Latin, non-CJK font has no fallback font, so it renders as blank/missing glyphs; its text is still extracted if the font carries a `ToUnicode` map or a standard encoding. With `-Dcjk-fonts=false` there is no CJK fallback either, and the text of a non-embedded CJK font that relies on a predefined CMap is extracted as wrong characters.
+- **HarfBuzz text shaping:** compiled with the HTML engine (`-Dhtml`, on by default). It lays out reflowable formats and the appearance of rich-text form fields and annotations; rendering existing PDF content does not use it.
 - **OCR** (Tesseract/Leptonica) and **JavaScript** (MuJS, PDF form scripts) are compiled out (`FZ_ENABLE_OCR=0`, `FZ_ENABLE_JS=0`).
 
 Coming from PyMuPDF? See the [migration guide](docs/MIGRATION.md) and the
@@ -236,7 +241,7 @@ See [benchmarks/BENCHMARK_REPORT.md](benchmarks/BENCHMARK_REPORT.md) for methodo
 | Type | Description |
 |---|---|
 | `Context` | MuPDF context (one per thread; `init()`, `initThreadSafe()`, `clone()`) |
-| `Document` | Opened document (PDF, XPS, SVG, CBZ, or image; see [Supported formats](#supported-formats)) |
+| `Document` | Opened document (PDF, XPS, SVG, CBZ, image, EPUB, HTML, ...; see [Supported formats](#supported-formats)) |
 | `Page` | Single page with render/text/search/images |
 | `Pixmap` | Rendered pixel buffer with PNG/JPEG export |
 | `Matrix` | 2D affine transformation |
@@ -340,9 +345,13 @@ Build options:
 | Option | Default | Meaning |
 |---|---|---|
 | `-Doptimize=` | `Debug` | Use `ReleaseFast` for serving and benchmarks |
+| `-Dcjk-fonts=false` | `true` | Leave out the Droid Sans Fallback CJK font (3.6 MB). CJK text in fonts that are not embedded is then extracted as wrong characters |
+| `-Dhtml=false` | `true` | Leave out MuPDF's HTML engine and HarfBuzz (2.6 MB, and a clean build is 2 to 4 times faster). EPUB, MOBI, FB2, HTML, TXT and Office files then fail to open, and rich-text form fields without an appearance stream extract differently from PyMuPDF |
 | `-Dsanitize-mupdf=true` | `false` | Compile the vendored MuPDF C code with UBSan. Off by default because upstream MuPDF trips UBSan on ordinary input (misaligned XML allocator, signed overflows). Zig code always keeps its safety checks |
 
-MuPDF and all its dependencies (freetype, zlib, libjpeg, openjpeg, jbig2dec, lcms2, etc.) are compiled from source -- no system libraries required.
+With both options on, the text extracted is byte-identical to PyMuPDF's on every document compared; [docs/BUILD_OPTIONS.md](docs/BUILD_OPTIONS.md) has the measured cost of each (binary size, memory, speed, build time).
+
+MuPDF and all its dependencies (freetype, zlib, libjpeg, openjpeg, jbig2dec, lcms2, HarfBuzz, etc.) are compiled from source -- no system libraries required.
 
 ## Project Structure
 
@@ -357,11 +366,13 @@ src/
   text_modes.zig    Words, blocks, spans and PyMuPDF-style JSON on top of TextPage
   mupdf_shim.h/c    C shim for bitfields and safe error handling
   mupdf_shim_parity.h/c  C shim for the PyMuPDF-parity features
+  embedded_data.zig  Fonts and hyphenation data for -Dcjk-fonts / -Dhtml
   parity_test.zig   Tests for those features (expected values from PyMuPDF)
   pymupdf_text_test.zig  Plain text compared with PyMuPDF's stored output
 docs/
   FEATURE_PARITY.md  What PyMuPDF offers vs what is here
   MIGRATION.md       PyMuPDF -> zig-mupdf recipes (snippets compiled by the tests)
+  BUILD_OPTIONS.md   -Dcjk-fonts and -Dhtml: what they change and what they cost
 examples/
   pdf_info.zig      CLI example
   server.zig        HTTP server

@@ -1,7 +1,7 @@
 //! MuPDF Document wrapper.
 //!
-//! Represents an opened document. This build can open PDF, XPS, SVG, CBZ and
-//! image files; EPUB/MOBI/FB2/HTML/TXT/Office are compiled out (see README).
+//! Represents an opened document: PDF, XPS, SVG, CBZ and image files, plus
+//! EPUB/MOBI/FB2/HTML/TXT/Office unless built with `-Dhtml=false` (see README).
 //!
 //! ## Example
 //!
@@ -4245,6 +4245,7 @@ test "compiled-in format matrix matches README Supported formats table" {
         "tests/fixtures/formats/sample.html",
         "tests/fixtures/formats/sample.txt",
         "tests/fixtures/formats/sample.fb2",
+        "tests/fixtures/formats/sample.docx",
     };
 
     var ctx = try Context.init();
@@ -4266,8 +4267,6 @@ test "compiled-in format matrix matches README Supported formats table" {
             try std.testing.expectError(Error.OpenFailed, Document.open(&ctx, path));
         }
     }
-    // Not a real Office document (PyMuPDF rejects it as well).
-    try std.testing.expectError(Error.OpenFailed, Document.open(&ctx, "tests/fixtures/formats/sample.docx"));
 }
 
 // ---- PNG fast path / JPEG ----

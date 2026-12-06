@@ -1,8 +1,8 @@
 const std = @import("std");
 
 // Defaults of -Dcjk-fonts and -Dhtml, see docs/BUILD_OPTIONS.md.
-const default_cjk_fonts = false;
-const default_html = false;
+const default_cjk_fonts = true;
+const default_html = true;
 
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
