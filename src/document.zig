@@ -1247,7 +1247,10 @@ pub const Page = struct {
     }
 
     /// Extract the page text in one of the serialised formats
-    /// (PyMuPDF `page.get_text("html" | "xhtml" | "xml" | "json" | "rawjson")`).
+    /// (PyMuPDF `page.get_text("text" | "html" | "xhtml" | "xml" | "json" | "rawjson")`).
+    ///
+    /// `getTextAs(.text_pymupdf, allocator, TextOptions.pymupdf)` returns the
+    /// same bytes as PyMuPDF's `page.get_text()` encoded as UTF-8.
     ///
     /// The caller must free the returned slice.
     pub fn getTextAs(self: *Self, format: TextFormat, allocator: std.mem.Allocator, options: TextOptions) Error![]u8 {
@@ -1393,7 +1396,9 @@ pub const Page = struct {
     /// with position, font, and style information.
     pub fn extractText(self: *Self, options: TextOptions) Error!TextPage {
         const c_opts = options.toC();
-        const stext = if (options.annots)
+        const stext = if (options.ignore_rotation)
+            c.c.mupdf_shim_new_stext_page_unrotated(self.doc.ctx.ptr, self.ptr, &c_opts, @intFromBool(options.annots))
+        else if (options.annots)
             c.c.mupdf_shim_new_stext_page_with_annots(self.doc.ctx.ptr, self.ptr, &c_opts)
         else
             c.c.mupdf_shim_new_stext_page(self.doc.ctx.ptr, self.ptr, &c_opts);
@@ -1541,11 +1546,25 @@ pub const TextOptions = struct {
     /// Also extract the text drawn by annotations and form widgets (filled-in
     /// field values, free-text annotations). PyMuPDF always does this.
     annots: bool = false,
+    /// Give a character that has no Unicode mapping its character code instead
+    /// of U+FFFD (PyMuPDF `TEXT_CID_FOR_UNKNOWN_UNICODE`, which PyMuPDF sets by
+    /// default).
+    cid_for_unknown_unicode: bool = false,
+    /// Extract a rotated PDF page (`/Rotate` 90, 180 or 270) as if it were not
+    /// rotated: coordinates, clipping and line grouping are then those of the
+    /// unrotated page. PyMuPDF always does this. The document is not modified.
+    ignore_rotation: bool = false,
 
     /// What PyMuPDF's `get_text()` does by default: this library's defaults
-    /// plus clipping to the visible page area and the text of annotations
-    /// and form fields.
-    pub const pymupdf = TextOptions{ .mediabox_clip = true, .annots = true };
+    /// plus clipping to the visible page area, the text of annotations and
+    /// form fields, character codes for unmapped characters, and extraction
+    /// in unrotated page coordinates.
+    pub const pymupdf = TextOptions{
+        .mediabox_clip = true,
+        .annots = true,
+        .cid_for_unknown_unicode = true,
+        .ignore_rotation = true,
+    };
 
     fn toC(self: TextOptions) c.c.fz_stext_options {
         var flags: c_int = 0;
@@ -1558,6 +1577,7 @@ pub const TextOptions = struct {
         if (self.mediabox_clip) flags |= c.c.FZ_STEXT_CLIP;
         if (self.accurate_bboxes) flags |= c.c.FZ_STEXT_ACCURATE_BBOXES;
         if (self.ignore_actualtext) flags |= c.c.FZ_STEXT_IGNORE_ACTUALTEXT;
+        if (self.cid_for_unknown_unicode) flags |= c.c.FZ_STEXT_USE_CID_FOR_UNKNOWN_UNICODE;
         var opts: c.c.fz_stext_options = std.mem.zeroes(c.c.fz_stext_options);
         if (self.clip) |clip| {
             flags |= c.c.FZ_STEXT_CLIP_RECT;
@@ -1636,7 +1656,9 @@ pub const TextCharIterator = struct {
         const ch = self.current orelse return null;
         self.current = ch.next;
         return TextChar{
-            .codepoint = if (ch.c >= 0) @intCast(@as(u32, @bitCast(ch.c))) else 0xFFFD,
+            // A broken or hostile file can carry any integer here (more so
+            // with `cid_for_unknown_unicode`), so do not trust the range.
+            .codepoint = if (ch.c >= 0 and ch.c <= 0x10FFFF) @intCast(ch.c) else 0xFFFD,
             .origin = .{ .x = ch.origin.x, .y = ch.origin.y },
             .quad = Quad.fromC(ch.quad),
             .size = ch.size,
@@ -1820,13 +1842,15 @@ pub const TextPage = struct {
         return result;
     }
 
-    /// Serialise the page in the given format (PyMuPDF `TextPage.extractHTML()`,
-    /// `extractXHTML()`, `extractXML()`, `extractJSON()`, `extractRAWJSON()`).
+    /// Serialise the page in the given format (PyMuPDF `TextPage.extractText()`,
+    /// `extractHTML()`, `extractXHTML()`, `extractXML()`, `extractJSON()`,
+    /// `extractRAWJSON()`).
     ///
     /// The caller must free the returned slice.
     pub fn exportAs(self: *TextPage, format: TextFormat, allocator: std.mem.Allocator) Error![]u8 {
         const shim_format: c_int = switch (format) {
             .text => return self.getText(allocator),
+            .text_pymupdf => return text_modes.extractPyMuPdfText(self, allocator),
             .json => return text_modes.writeDictJson(self, allocator, false),
             .rawjson => return text_modes.writeDictJson(self, allocator, true),
             .html => c.c.MUPDF_SHIM_STEXT_HTML,
@@ -1864,6 +1888,11 @@ pub const TextPage = struct {
 pub const TextFormat = enum {
     /// Plain text, same as `getText`.
     text,
+    /// Plain text laid out as PyMuPDF's `get_text("text")` /
+    /// `TextPage.extractText()`: every line ends with `\n` and nothing else
+    /// separates blocks. Extract with `TextOptions.pymupdf` for output that is
+    /// byte-identical to `page.get_text()` encoded as UTF-8.
+    text_pymupdf,
     /// HTML fragment with absolutely positioned, styled text.
     html,
     /// Simplified XHTML fragment (paragraphs, no positioning).

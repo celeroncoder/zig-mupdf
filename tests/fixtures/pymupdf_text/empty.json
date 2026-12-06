@@ -1,0 +1,36 @@
+{
+ "pymupdf": "2.2",
+ "mupdf": "1.28.6",
+ "text": {
+  "default": [
+   "",
+   "",
+   "",
+   "     \n",
+   "",
+   "",
+   "",
+   "x\n"
+  ],
+  "dehyphenate": [
+   null,
+   null,
+   null,
+   null,
+   null,
+   null,
+   null,
+   null
+  ],
+  "plain": [
+   null,
+   null,
+   null,
+   null,
+   null,
+   null,
+   null,
+   null
+  ]
+ }
+}

@@ -1,0 +1,15 @@
+{
+ "pymupdf": "2.2",
+ "mupdf": "1.28.6",
+ "text": {
+  "default": [
+   "Latin text in Helvetica on the same page\n\u7b80\u4f53\u4e2d\u6587 china-s \u975e\u5d4c\u5165\n\u7e41\u9ad4\u4e2d\u6587 china-t \u975e\u5d4c\u5165\n\u65e5\u672c\u8a9e japan \u3072\u3089\u304c\u306a\n\ud55c\uad6d\uc5b4 korea \ud55c\uae00\n"
+  ],
+  "dehyphenate": [
+   null
+  ],
+  "plain": [
+   null
+  ]
+ }
+}

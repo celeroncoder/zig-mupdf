@@ -1,0 +1,27 @@
+{
+ "pymupdf": "2.2",
+ "mupdf": "1.28.6",
+ "text": {
+  "default": [
+   "Page text above the annotations (rotate 0)\nFree text annotation\nwith two lines\nAPPROVED\nFilled-in field value 0\nA multi-line field value that \nis long enough to wrap \ninside its box\n3\n",
+   "Page text above the annotations (rotate 90)\nFree text annotation\nwith two lines\nAPPROVED\nFilled-in field value 90\nA multi-line field value that \nis long enough to wrap \ninside its box\n3\n",
+   "Page text above the annotations (rotate 180)\nFree text annotation\nwith two lines\nAPPROVED\nFilled-in field value 180\nA multi-line field value that \nis long enough to wrap \ninside its box\n3\n",
+   "Annotations without an appearance stream (rotate 0)\nFree text with no appearance\nField value with no appearance\n",
+   "Annotations without an appearance stream (rotate 270)\nFree text with no appearance\nField value with no appearance\n"
+  ],
+  "dehyphenate": [
+   null,
+   null,
+   null,
+   null,
+   null
+  ],
+  "plain": [
+   null,
+   null,
+   null,
+   null,
+   null
+  ]
+ }
+}

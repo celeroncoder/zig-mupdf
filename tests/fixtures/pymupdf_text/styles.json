@@ -1,0 +1,15 @@
+{
+ "pymupdf": "2.2",
+ "mupdf": "1.28.6",
+ "text": {
+  "default": [
+   "Regular bold italic mono serif BIG small\nE = mc2\nH2O and a footnote\n[1]\nItem\nQty\nPrice\nWidget, large\n12\n1,234.50\nGadget\n3\n99.99\n1,334.49\nFake bold heading\nFake bold heading\nD\nrop cap paragraph: the first letter is three lines high and the text wraps\nbeside it.\nChapter 1 ............................................................ 17\nSee https://example.com/a/very/long/path?query=1&x=y or mail someone@example.org.\nPunctuation: \"quotes\" 'single' (parens) [brackets] {braces} <angle> a/b a\\b 50% #1 @home ~x ^y `z`\ntext over an image\nwhite text on white\nhalf transparent text\noutlined text\nhidden OCR-style text\n"
+  ],
+  "dehyphenate": [
+   null
+  ],
+  "plain": [
+   null
+  ]
+ }
+}

@@ -1,0 +1,36 @@
+{
+ "pymupdf": "2.2",
+ "mupdf": "1.28.6",
+ "text": {
+  "default": [
+   "B0\nR0\nB1\nR1\nT2\nB2\nR2\nT3\nB3\nR3\nT4\nB4\n4\nR4\nT5\nB5\n5\nR\nT6\nB6\nL6\nR\nT7\nB7\nL7\nR\nT8\nL8\nT9\nL9\nT10\nL10\nT11\nL11\nng line that starts left of the page and continues well inside it\na long line that runs off the right ed\nsafely inside\n",
+   "B0\nR0\nB1\nR1\nT2\nB2\nR2\nT3\nB3\nR3\nT4\nB4\n4\nR4\nT5\nB5\n5\nR\nT6\nB6\nL6\nR\nT7\nB7\nL7\nR\nT8\nL8\nT9\nL9\nT10\nL10\nT11\nL11\nng line that starts left of the page and continues well inside it\na long line that runs off the right ed\nsafely inside\n",
+   "at starts left of the page and continues well inside it\na long line th\nsafely inside\nb0\nr0\nb1\nr1\nt2\nb2\nr2\nt3\nb3\nr3\nt4\nb4\nr4\nt5\nb5\nr5\nt6\nb6\n6\nr6\nt7\nb7\n7\nr\nt8\nl8\nt9\nl9\nt10\nl10\nt11\nl11\n",
+   "at starts left of the page and continues well inside it\na long line th\nsafely inside\nb0\nr0\nb1\nr1\nt2\nb2\nr2\nt3\nb3\nr3\nt4\nb4\nr4\nt5\nb5\nr5\nt6\nb6\n6\nr6\nt7\nb7\n7\nr\nt8\nl8\nt9\nl9\nt10\nl10\nt11\nl11\n",
+   "B0\nR0\nB1\nR1\nT2\nB2\nR2\nT3\nB3\nR3\nT4\nB4\n4\nR4\nT5\nB5\n5\nR\nT6\nB6\nL6\nR\nT7\nB7\nL7\nR\nT8\nL8\nT9\nL9\nT10\nL10\nT11\nL11\nng line that starts left of the page and continues well inside it\na long line that runs off the rig\nsafely inside\n",
+   "B0\nR0\nB1\nR1\nT2\nB2\nR2\nT3\nB3\nR3\nT4\nB4\n4\nR4\nT5\nB5\n5\nR\nT6\nB6\nL6\nR\nT7\nB7\nL7\nR\nT8\nL8\nT9\nL9\nT10\nL10\nT11\nL11\nng line that starts left of the page and continues well inside it\na long line that runs off the rig\nsafely inside\n",
+   "hat starts left of the page and continues well inside it\na long line t\nsafely inside\nb0\nr0\nb1\nr1\nt2\nb2\nr2\nt3\nb3\nr3\nt4\nb4\nr4\nt5\nb5\n5\nr5\nt6\nb6\n6\nr6\nt7\nb7\n7\nr\nt8\nl8\nt9\nl9\nt10\nl10\nt11\nl11\n",
+   "hat starts left of the page and continues well inside it\na long line t\nsafely inside\nb0\nr0\nb1\nr1\nt2\nb2\nr2\nt3\nb3\nr3\nt4\nb4\nr4\nt5\nb5\n5\nr5\nt6\nb6\n6\nr6\nt7\nb7\n7\nr\nt8\nl8\nt9\nl9\nt10\nl10\nt11\nl11\n"
+  ],
+  "dehyphenate": [
+   null,
+   null,
+   null,
+   null,
+   null,
+   null,
+   null,
+   null
+  ],
+  "plain": [
+   null,
+   null,
+   null,
+   null,
+   null,
+   null,
+   null,
+   null
+  ]
+ }
+}

@@ -1,0 +1,15 @@
+{
+ "pymupdf": "2.2",
+ "mupdf": "1.28.6",
+ "text": {
+  "default": [
+   "Ligature glyphs: \ufb01 \ufb02 \ufb00 \ufb03 \ufb04 \ufb05 \ufb06\nIn words: of\ufb01ce, \ufb02oor, a\ufb00air, e\ufb03cient, wa\ufb04e, \ufb01\ufb02\nWithout them: office, floor, affair, efficient, waffle\nOther composed letters: \u00e6 \u0153 \u00df \u0133 \u01c6 \u00c6 \u0152\nCombining marks: e\u0301 a\u0308 n\u0303 and precomposed \u00e9 \u00e4 \u00f1\nLine ending in a ligature: stu\ufb00\n\ufb01rst glyph of the line is a ligature\nLigature glyphs: \ufb01 \ufb02 \ufb00 \ufb03 \ufb04 \ufb05 \ufb06\nIn words: of\ufb01ce, \ufb02oor, a\ufb00air, e\ufb03cient, wa\ufb04e, \ufb01\ufb02\nWithout them: office, floor, affair, efficient, waffle\nOther composed letters: \u00e6 \u0153 \u00df \u0133 \u01c6 \u00c6 \u0152\nCombining marks: e\u0301 a\u0308 n\u0303 and precomposed \u00e9 \u00e4 \u00f1\nLine ending in a ligature: stu\ufb00\n\ufb01rst glyph of the line is a ligature\nThe o\ufb03ce \ufb02oor was \ufb01lled with \ufb02u\ufb00y\nsta\ufb00 sni\ufb03ng wa\ufb04es. The o\ufb03ce \ufb02oor\nwas \ufb01lled with \ufb02u\ufb00y sta\ufb00 sni\ufb03ng\nwa\ufb04es. The o\ufb03ce \ufb02oor was \ufb01lled with\n\ufb02u\ufb00y sta\ufb00 sni\ufb03ng wa\ufb04es. The o\ufb03ce\n\ufb02oor was \ufb01lled with \ufb02u\ufb00y sta\ufb00 sni\ufb03ng\nwa\ufb04es. The o\ufb03ce \ufb02oor was \ufb01lled with\n\ufb02u\ufb00y sta\ufb00 sni\ufb03ng wa\ufb04es.\n"
+  ],
+  "dehyphenate": [
+   null
+  ],
+  "plain": [
+   "Ligature glyphs: fi fl ff ffi ffl st st\nIn words: office, floor, affair, efficient, waffle, fifl\nWithout them: office, floor, affair, efficient, waffle\nOther composed letters: \u00e6 \u0153 \u00df \u0133 \u01c6 \u00c6 \u0152\nCombining marks: e\u0301 a\u0308 n\u0303 and precomposed \u00e9 \u00e4 \u00f1\nLine ending in a ligature: stuff\nfirst glyph of the line is a ligature\nLigature glyphs: fi fl ff ffi ffl st st\nIn words: office, floor, affair, efficient, waffle, fifl\nWithout them: office, floor, affair, efficient, waffle\nOther composed letters: \u00e6 \u0153 \u00df \u0133 \u01c6 \u00c6 \u0152\nCombining marks: e\u0301 a\u0308 n\u0303 and precomposed \u00e9 \u00e4 \u00f1\nLine ending in a ligature: stuff\nfirst glyph of the line is a ligature\nThe office floor was filled with fluffy\nstaff sniffing waffles. The office floor\nwas filled with fluffy staff sniffing\nwaffles. The office floor was filled with\nfluffy staff sniffing waffles. The office\nfloor was filled with fluffy staff sniffing\nwaffles. The office floor was filled with\nfluffy staff sniffing waffles.\n"
+  ]
+ }
+}

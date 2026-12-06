@@ -1025,4 +1025,32 @@ pub fn build(b: *std.Build) void {
 
     const batch_bench_step = b.step("bench-batch", "Run the whole-document batch benchmark (args: op pdf threads iterations)");
     batch_bench_step.dependOn(&run_batch_bench.step);
+
+    // ============================================
+    // Per-page text dump for scripts/text_parity.py (diff against PyMuPDF)
+    // ============================================
+    const text_dump_module = b.createModule(.{
+        .root_source_file = b.path("scripts/text_parity_dump.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+
+    text_dump_module.addImport("mupdf", mupdf_module);
+
+    const text_dump_exe = b.addExecutable(.{
+        .name = "mupdf-text-parity-dump",
+        .root_module = text_dump_module,
+    });
+
+    b.installArtifact(text_dump_exe);
+
+    const run_text_dump = b.addRunArtifact(text_dump_exe);
+    run_text_dump.step.dependOn(b.getInstallStep());
+
+    if (b.args) |args| {
+        run_text_dump.addArgs(args);
+    }
+
+    const text_dump_step = b.step("text-parity-dump", "Dump per-page plain text (args: out_dir [--mode=default|dehyphenate|plain|mupdf] [--password=PW] files)");
+    text_dump_step.dependOn(&run_text_dump.step);
 }

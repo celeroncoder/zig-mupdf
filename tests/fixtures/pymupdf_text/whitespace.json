@@ -1,0 +1,15 @@
+{
+ "pymupdf": "2.2",
+ "mupdf": "1.28.6",
+ "text": {
+  "default": [
+   "single  double   triple    spaces\n   leading spaces and trailing spaces   \n \n       \nno-break\u00a0space, en\u2002space, em\u2003space, thin\u2009space, narrow\u202fnbsp\nideographic\u0000space, figure\u2007space, zero\u200bwidth, word\u2060joiner\ntab\u0000here and line separator\nhere\ngapsofgrowing width between separately placed words\nl e t t e r s p a c e d\nwide \nword \nspacing \nhere\nkerning gap\nfartight\ncondensed text \nexpanded\nriseupdownlevel\nA\nB\nC\nD\nover\nover\nsame \nline,\nslightly \nraised\nright \npart \nfirst\nleft \npart \nsecond\n"
+  ],
+  "dehyphenate": [
+   null
+  ],
+  "plain": [
+   "single  double   triple    spaces\n   leading spaces and trailing spaces   \n \n       \nno-break space, en space, em space, thin space, narrow nbsp\nideographic\u0000space, figure space, zero\u200bwidth, word\u2060joiner\ntab\u0000here and line separator\nhere\ngapsofgrowing width between separately placed words\nl e t t e r s p a c e d\nwide \nword \nspacing \nhere\nkerning gap\nfartight\ncondensed text \nexpanded\nriseupdownlevel\nA\nB\nC\nD\nover\nover\nsame \nline,\nslightly \nraised\nright \npart \nfirst\nleft \npart \nsecond\n"
+  ]
+ }
+}
