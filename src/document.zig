@@ -2371,11 +2371,41 @@ pub const Pixmap = struct {
         }
     }
 
-    /// Encode the pixmap as PNG data in memory.
+    /// PNG compression trade-off for `toPngWith`.
+    pub const PngCompression = enum {
+        /// MuPDF's own encoder (zlib level 6, no row filter). Smallest output on
+        /// text/vector pages, but most of the cost of a render request.
+        default,
+        /// zlib level 1 with a filter/strategy picked from the pixels: ~3x faster
+        /// to encode. Text/vector pages come out ~15-20% larger; photographic
+        /// pages come out ~30% *smaller* than `.default`.
+        fast,
+    };
+
+    pub const PngOptions = struct {
+        compression: PngCompression = .default,
+    };
+
+    /// Encode the pixmap as PNG data in memory (MuPDF's default compression).
     ///
     /// Returns the PNG bytes as an owned slice. The caller must free it.
     pub fn toPng(self: *Self, alloc: std.mem.Allocator) Error![]u8 {
-        const buf = c.c.mupdf_shim_pixmap_to_png(self.ctx.ptr, self.ptr);
+        return self.toPngWith(alloc, .{});
+    }
+
+    /// Encode the pixmap as PNG data in memory with explicit options.
+    ///
+    /// Returns the PNG bytes as an owned slice. The caller must free it.
+    pub fn toPngWith(self: *Self, alloc: std.mem.Allocator, opts: PngOptions) Error![]u8 {
+        const buf = switch (opts.compression) {
+            .default => c.c.mupdf_shim_pixmap_to_png(self.ctx.ptr, self.ptr),
+            .fast => c.c.mupdf_shim_pixmap_to_png_fast(self.ctx.ptr, self.ptr),
+        };
+        return self.takeBuffer(alloc, buf);
+    }
+
+    /// Copy an fz_buffer returned by an encoder shim into an owned slice and drop it.
+    fn takeBuffer(self: *Self, alloc: std.mem.Allocator, buf: ?*c.c.fz_buffer) Error![]u8 {
         if (buf == null) return Error.WriteFailed;
         defer c.c.fz_drop_buffer(self.ctx.ptr, buf);
 
@@ -4117,4 +4147,126 @@ test "compiled-in format matrix matches README Supported formats table" {
     for (unsupported) |path| {
         try std.testing.expectError(Error.OpenFailed, Document.open(&ctx, path));
     }
+}
+
+// ---- PNG fast path / JPEG ----
+
+/// Decode `data` with MuPDF and return the pixmap (test helper).
+fn decodeForTest(ctx: *Context, data: []const u8) !Pixmap {
+    const p = c.c.mupdf_shim_decode_image(ctx.ptr, data.ptr, data.len) orelse return error.DecodeFailed;
+    return .{ .ptr = p, .ctx = ctx };
+}
+
+/// Both PNG encoders must decode to byte-identical pixels.
+fn expectFastPngMatchesDefault(ctx: *Context, pix: *Pixmap) !void {
+    const alloc = std.testing.allocator;
+    const slow = try pix.toPngWith(alloc, .{ .compression = .default });
+    defer alloc.free(slow);
+    const fast = try pix.toPngWith(alloc, .{ .compression = .fast });
+    defer alloc.free(fast);
+    try std.testing.expect(std.mem.startsWith(u8, fast, "\x89PNG\r\n\x1a\n"));
+    try std.testing.expect(std.mem.endsWith(u8, fast, "IEND\xaeB`\x82"));
+
+    var a = try decodeForTest(ctx, slow);
+    defer a.deinit();
+    var b = try decodeForTest(ctx, fast);
+    defer b.deinit();
+    try std.testing.expectEqual(a.width(), b.width());
+    try std.testing.expectEqual(a.height(), b.height());
+    try std.testing.expectEqual(a.components(), b.components());
+    const row: usize = @intCast(a.width() * a.components());
+    var y: usize = 0;
+    while (y < @as(usize, @intCast(a.height()))) : (y += 1) {
+        const ra = a.samples()[y * @as(usize, @intCast(a.stride())) ..][0..row];
+        const rb = b.samples()[y * @as(usize, @intCast(b.stride())) ..][0..row];
+        try std.testing.expectEqualSlices(u8, ra, rb);
+    }
+}
+
+/// Fill a synthetic pixmap: photo-like noise (`noisy`) or a flat page with a few bars.
+fn makeTestPixmap(ctx: *Context, gray: bool, alpha: bool, noisy: bool, w: i32, h: i32) !Pixmap {
+    const p = c.c.mupdf_shim_new_pixmap(ctx.ptr, @intFromBool(gray), w, h, @intFromBool(alpha)) orelse return error.OutOfMemory;
+    var pix = Pixmap{ .ptr = p, .ctx = ctx };
+    const n: usize = @intCast(pix.components());
+    const stride: usize = @intCast(pix.stride());
+    var prng = std.Random.DefaultPrng.init(42);
+    const rnd = prng.random();
+    for (0..@intCast(h)) |y| {
+        for (0..@intCast(w)) |x| {
+            const px = pix.samples()[y * stride + x * n ..][0..n];
+            const a: u8 = if (alpha) @intCast((x * 7 + y * 3) % 256) else 255;
+            for (px[0 .. n - @intFromBool(alpha)], 0..) |*v, k| {
+                const base: u32 = if (noisy)
+                    @intCast((x + 2 * y + 37 * k) % 256)
+                else if ((y / 9) % 4 == 0 and (x / 5) % 3 != 0) 30 else 250;
+                const jitter: u32 = if (noisy) rnd.uintLessThan(u32, 40) else 0;
+                const val: u32 = @min(255, base + jitter);
+                v.* = @intCast((val * a + 127) / 255); // premultiplied
+            }
+            if (alpha) px[n - 1] = a;
+        }
+    }
+    return pix;
+}
+
+test "Pixmap.toPngWith(.fast) decodes to the same pixels as .default on a rendered page" {
+    var ctx = try Context.init();
+    defer ctx.deinit();
+    var doc = try Document.open(&ctx, test_pdf_path);
+    defer doc.deinit();
+    var page = try doc.loadPage(0);
+    defer page.deinit();
+    var pix = try page.toPixmap(1.0, 0.0);
+    defer pix.deinit();
+    try expectFastPngMatchesDefault(&ctx, &pix);
+}
+
+test "Pixmap.toPngWith(.fast) is lossless for gray/rgb, alpha, flat and photo-like pixmaps" {
+    var ctx = try Context.init();
+    defer ctx.deinit();
+    for ([_]bool{ false, true }) |gray| {
+        for ([_]bool{ false, true }) |alpha| {
+            for ([_]bool{ false, true }) |noisy| {
+                for ([_][2]i32{ .{ 1, 1 }, .{ 3, 17 }, .{ 257, 129 } }) |dim| {
+                    var pix = try makeTestPixmap(&ctx, gray, alpha, noisy, dim[0], dim[1]);
+                    defer pix.deinit();
+                    try expectFastPngMatchesDefault(&ctx, &pix);
+                }
+            }
+        }
+    }
+}
+
+test "Pixmap.toPngWith(.fast) beats .default on size for photo-like pixmaps" {
+    var ctx = try Context.init();
+    defer ctx.deinit();
+    var pix = try makeTestPixmap(&ctx, false, false, true, 400, 300);
+    defer pix.deinit();
+    const alloc = std.testing.allocator;
+    const slow = try pix.toPngWith(alloc, .{});
+    defer alloc.free(slow);
+    const fast = try pix.toPngWith(alloc, .{ .compression = .fast });
+    defer alloc.free(fast);
+    try std.testing.expect(fast.len < slow.len);
+}
+
+test "Pixmap.toJpeg produces a decodable JPEG and validates quality" {
+    var ctx = try Context.init();
+    defer ctx.deinit();
+    var doc = try Document.open(&ctx, test_pdf_path);
+    defer doc.deinit();
+    var page = try doc.loadPage(0);
+    defer page.deinit();
+    var pix = try page.toPixmap(0.5, 0.0);
+    defer pix.deinit();
+    const alloc = std.testing.allocator;
+    try std.testing.expectError(Error.InvalidArgument, pix.toJpeg(alloc, 0));
+    try std.testing.expectError(Error.InvalidArgument, pix.toJpeg(alloc, 101));
+    const jpg = try pix.toJpeg(alloc, 85);
+    defer alloc.free(jpg);
+    try std.testing.expect(std.mem.startsWith(u8, jpg, "\xff\xd8"));
+    var back = try decodeForTest(&ctx, jpg);
+    defer back.deinit();
+    try std.testing.expectEqual(pix.width(), back.width());
+    try std.testing.expectEqual(pix.height(), back.height());
 }

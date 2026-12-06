@@ -146,6 +146,17 @@ int mupdf_shim_save_pixmap_as_png(fz_context *ctx, fz_pixmap *pixmap, const char
 /* Safely encode pixmap as PNG in memory - returns NULL on error */
 fz_buffer *mupdf_shim_pixmap_to_png(fz_context *ctx, fz_pixmap *pixmap);
 
+/* Encode pixmap as PNG with a fast deflate setup (zlib level 1, content-adaptive
+ * filter/strategy). Falls back to MuPDF's encoder for pixmaps it can't handle.
+ * Returns NULL on error. */
+fz_buffer *mupdf_shim_pixmap_to_png_fast(fz_context *ctx, fz_pixmap *pixmap);
+
+/* Decode an encoded image (PNG, JPEG, ...) to a pixmap. Returns NULL on error. */
+fz_pixmap *mupdf_shim_decode_image(fz_context *ctx, const unsigned char *data, size_t len);
+
+/* Create a device gray/rgb pixmap (uninitialised samples). Returns NULL on error. */
+fz_pixmap *mupdf_shim_new_pixmap(fz_context *ctx, int gray, int w, int h, int alpha);
+
 /* Image accessor functions (fz_image has bitfields, can't access from Zig) */
 int mupdf_shim_image_width(fz_image *img);
 int mupdf_shim_image_height(fz_image *img);

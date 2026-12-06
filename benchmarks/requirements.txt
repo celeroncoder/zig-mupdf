@@ -4,3 +4,4 @@ PyMuPDF>=1.28
 python-multipart>=0.0.20
 httpx>=0.28
 numpy>=2.0
+pillow>=10

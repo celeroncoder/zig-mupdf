@@ -98,6 +98,41 @@ python3 benchmarks/open_render_benchmark.py --rounds 9
 python3 benchmarks/open_render_benchmark.py --pdf examples/example.pdf --page 10
 ```
 
+## 4. PNG encoding (KHU-8)
+
+**Date:** 2026-12-06, on an Intel Xeon 6975P-C, 2 vCPUs (a different VM from Sections 1–3, so compare within this table only). Zig 0.15.2 `ReleaseFast`, MuPDF 1.28.6 vendored, PyMuPDF 1.28.6 (MuPDF 1.28.6). Re-measured after the 1.28.6 bump; the only material change from the pre-release snapshot is the photo page's fast pipeline (89.1 → 81.6 ms), from the DCT filter fix described in the per-phase section above.
+
+MuPDF's PNG writer always uses row filter "none" and zlib level 6. On a 2× text page that is ~35 ms of a ~37 ms render. `Pixmap.toPngWith(alloc, .{ .compression = .fast })` (and the server's `/render`) uses an encoder in `src/mupdf_shim.c` that writes the same PNG chunks (IHDR, pHYs, IDAT, IEND) and the same unpremultiplied pixels, and chooses the deflate setup from the pixels:
+
+* **Flat / vector content** (≥60% of bytes unchanged from the row above, sampled every 8th row): filter none + zlib level 1. Repeated glyphs are still matched.
+* **Photographic content**: filter "up" + `Z_RLE`. Filtered photos only have short-distance redundancy, so RLE is both faster and smaller than MuPDF's unfiltered level 6.
+
+Unsupported pixmaps (spot colours, non-device ICC colourspaces that MuPDF embeds as iCCP, CMYK) fall back to MuPDF's encoder. The tests decode both encoders' output and require identical pixels on gray/RGB, with/without alpha, flat/noisy and odd sizes. Pillow decodes the server output to the same pixels too.
+
+Corpus: `examples/example.pdf` page 0, plus `benchmarks/make_corpus.py` (deterministic): `text.pdf` (dense Helvetica text) and `images.pdf` (two photo-like JPEGs per page). `python3 benchmarks/png_benchmark.py -n 30`, page 0, medians:
+
+| PDF | render 2× + PNG (MuPDF) | render 2× + PNG (fast) | speedup | render 1× + PNG (MuPDF) | render 1× + PNG (fast) | speedup | render 2× + JPEG q85 | PyMuPDF render 2× + PNG |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| example.pdf | 65.7 ms | **36.7 ms** | 1.79× | 32.3 ms | **23.6 ms** | 1.37× | 102.4 ms | 65.9 ms |
+| text.pdf | 37.4 ms | **13.0 ms** | 2.88× | 11.4 ms | **4.7 ms** | 2.45× | 74.9 ms | 40.4 ms |
+| images.pdf | 166.2 ms | **81.6 ms** | 2.04× | 50.2 ms | **29.7 ms** | 1.69× | 139.5 ms | 164.9 ms |
+
+Encoder alone on the 2× pixmap:
+
+| PDF | PNG (MuPDF) | PNG (fast) | JPEG q85 | PNG (MuPDF) size | PNG (fast) size | JPEG q85 size |
+|---|---:|---:|---:|---:|---:|---:|
+| example.pdf | 41.7 ms | **11.4 ms** | 75.7 ms | 380 KB | 409 KB (+8%) | 419 KB |
+| text.pdf | 35.2 ms | **8.6 ms** | 73.0 ms | 227 KB | 267 KB (+18%) | 339 KB |
+| images.pdf | 101.7 ms | **29.3 ms** | 84.2 ms | 3869 KB | 2729 KB (−29%) | 410 KB |
+
+**What didn't win:**
+
+* **JPEG** (`Pixmap.toJpeg`, `/render format=jpeg`): MuPDF's bundled libjpeg has no SIMD, so q85 costs 73–84 ms per 2× page, which is *slower* than MuPDF's PNG. On text it is also larger (339 vs 227 KB) and lossy. It only wins on bytes for photo pages (410 KB vs 3.9 MB). It stays available as an opt-in for bandwidth-bound photo/scan rendering, not as a speed fix.
+* **libdeflate** (measured in a standalone harness on the same raw 2× pixmaps): level 1 is ~6.3 ms vs zlib level 1's ~8.7 ms on the text page, and about the same as `Z_RLE` on photos (~34 vs ~29 ms). That saves ~2 ms per text page, which doesn't justify vendoring and maintaining a second deflate library. zlib-ng/fpng were not tried for the same reason; zlib level 1 already takes most of the gain.
+* **Plain level knob** (filter none, zlib 1, no content check): same as `.fast` on text, but only ~1.15× on photo pages (83 vs 95 ms, measured on the pre-1.28.6 snapshot) and no size win. The "up" + RLE path is what makes photo-page encoding 3.5× faster and 29% smaller.
+
+`toPng` and `savePng` keep MuPDF's encoder, so library output bytes are unchanged unless the caller asks for `.fast`. The server's `format=png-small` keeps the old behaviour.
+
 ## How to reproduce
 
 ```bash
@@ -114,4 +149,8 @@ python3 -m venv /tmp/venv && /tmp/venv/bin/pip install -r benchmarks/requirement
 
 # 3. in-process engine
 /tmp/venv/bin/python benchmarks/engine_benchmark.py -n 50
+
+# 4. PNG encoding (needs numpy + pillow for the corpus)
+/tmp/venv/bin/python benchmarks/make_corpus.py
+/tmp/venv/bin/python benchmarks/png_benchmark.py -n 30
 ```
