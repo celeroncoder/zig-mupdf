@@ -27,6 +27,7 @@ const std = @import("std");
 const c = @import("c.zig");
 const Error = @import("error.zig").Error;
 const Context = @import("context.zig").Context;
+const text_modes = @import("text_modes.zig");
 
 /// Standard metadata keys for PDF documents.
 pub const MetadataKey = enum {
@@ -68,6 +69,75 @@ pub const MetadataKey = enum {
     }
 };
 
+/// Encryption method used when saving (PyMuPDF `PDF_ENCRYPT_*`).
+pub const Encryption = enum(c_int) {
+    /// Keep whatever encryption the document already has.
+    keep = 0,
+    /// Remove encryption (the document must have been authenticated).
+    none = 1,
+    rc4_40 = 2,
+    rc4_128 = 3,
+    aes_128 = 4,
+    aes_256 = 5,
+};
+
+/// Document permissions (PyMuPDF `PDF_PERM_*`).
+///
+/// These are advisory flags honoured by PDF viewers for users who opened
+/// the document with the user password.
+pub const Permissions = struct {
+    print: bool = true,
+    modify: bool = true,
+    copy: bool = true,
+    annotate: bool = true,
+    form: bool = true,
+    accessibility: bool = true,
+    assemble: bool = true,
+    print_hq: bool = true,
+
+    /// Everything allowed.
+    pub const all = Permissions{};
+    /// Nothing allowed.
+    pub const none = Permissions{
+        .print = false,
+        .modify = false,
+        .copy = false,
+        .annotate = false,
+        .form = false,
+        .accessibility = false,
+        .assemble = false,
+        .print_hq = false,
+    };
+
+    /// Convert to the PDF /P bit mask (only the permission bits are set).
+    pub fn toBits(self: Permissions) i32 {
+        var bits: i32 = 0;
+        if (self.print) bits |= c.c.PDF_PERM_PRINT;
+        if (self.modify) bits |= c.c.PDF_PERM_MODIFY;
+        if (self.copy) bits |= c.c.PDF_PERM_COPY;
+        if (self.annotate) bits |= c.c.PDF_PERM_ANNOTATE;
+        if (self.form) bits |= c.c.PDF_PERM_FORM;
+        if (self.accessibility) bits |= c.c.PDF_PERM_ACCESSIBILITY;
+        if (self.assemble) bits |= c.c.PDF_PERM_ASSEMBLE;
+        if (self.print_hq) bits |= c.c.PDF_PERM_PRINT_HQ;
+        return bits;
+    }
+
+    /// Decode a PDF /P bit mask.
+    pub fn fromBits(bits: i32) Permissions {
+        return .{
+            .print = bits & c.c.PDF_PERM_PRINT != 0,
+            .modify = bits & c.c.PDF_PERM_MODIFY != 0,
+            .copy = bits & c.c.PDF_PERM_COPY != 0,
+            .annotate = bits & c.c.PDF_PERM_ANNOTATE != 0,
+            .form = bits & c.c.PDF_PERM_FORM != 0,
+            .accessibility = bits & c.c.PDF_PERM_ACCESSIBILITY != 0,
+            .assemble = bits & c.c.PDF_PERM_ASSEMBLE != 0,
+            .print_hq = bits & c.c.PDF_PERM_PRINT_HQ != 0,
+        };
+    }
+};
+
 /// Options for saving PDF documents.
 pub const SaveOptions = struct {
     /// Write just the changed objects (incremental save).
@@ -82,7 +152,8 @@ pub const SaveOptions = struct {
     compress_images: bool = true,
     /// Compress font streams.
     compress_fonts: bool = true,
-    /// Garbage collect objects (0=none, 1=gc, 2=renumber, 3=deduplicate).
+    /// Garbage collect objects (0=none, 1=gc, 2=renumber, 3=deduplicate,
+    /// 4=also deduplicate streams).
     garbage: u8 = 0,
     /// Write linearized PDF.
     linearize: bool = false,
@@ -92,8 +163,41 @@ pub const SaveOptions = struct {
     sanitize: bool = false,
     /// (Re)create appearance streams.
     appearance: bool = false,
+    /// Decompress streams (PyMuPDF `expand`). Image and font streams stay
+    /// compressed while `compress_images` / `compress_fonts` are set.
+    decompress: bool = false,
+    /// Pack objects into object streams (PyMuPDF `use_objstms`).
+    use_objstms: bool = false,
+    /// Keep the metadata untouched when cleaning (PyMuPDF `preserve_metadata`).
+    preserve_metadata: bool = false,
+    /// Compression effort: 0 = default, 1 = fastest ... 100 = smallest.
+    compression_effort: u8 = 0,
+    /// Encryption method (PyMuPDF `encryption`).
+    encryption: Encryption = .keep,
+    /// Owner password, used when `encryption` selects a method (max 127 bytes).
+    owner_password: []const u8 = "",
+    /// User password, used when `encryption` selects a method (max 127 bytes).
+    user_password: []const u8 = "",
+    /// Permissions granted to users who open with the user password.
+    permissions: Permissions = Permissions.all,
+
+    /// Longest password MuPDF's write options can hold.
+    pub const max_password_len = 127;
+
+    /// Check the options for values MuPDF cannot represent.
+    pub fn validate(self: SaveOptions) Error!void {
+        if (self.garbage > 4) return Error.InvalidArgument;
+        if (self.compression_effort > 100) return Error.InvalidArgument;
+        for ([_][]const u8{ self.owner_password, self.user_password }) |pw| {
+            if (pw.len > max_password_len) return Error.InvalidArgument;
+            if (std.mem.indexOfScalar(u8, pw, 0) != null) return Error.InvalidArgument;
+        }
+    }
 
     /// Convert to MuPDF pdf_write_options structure.
+    ///
+    /// Passwords longer than `max_password_len` are truncated; `validate`
+    /// rejects them, and `Document.save` calls it first.
     pub fn toCOptions(self: SaveOptions) c.c.pdf_write_options {
         var opts: c.c.pdf_write_options = std.mem.zeroes(c.c.pdf_write_options);
         opts.do_incremental = if (self.incremental) 1 else 0;
@@ -107,6 +211,16 @@ pub const SaveOptions = struct {
         opts.do_clean = if (self.clean) 1 else 0;
         opts.do_sanitize = if (self.sanitize) 1 else 0;
         opts.do_appearance = if (self.appearance) 1 else 0;
+        opts.do_decompress = if (self.decompress) 1 else 0;
+        opts.do_use_objstms = if (self.use_objstms) 1 else 0;
+        opts.do_preserve_metadata = if (self.preserve_metadata) 1 else 0;
+        opts.compression_effort = @as(c_int, @intCast(self.compression_effort));
+        opts.do_encrypt = @intFromEnum(self.encryption);
+        opts.permissions = self.permissions.toBits();
+        const owner_len = @min(self.owner_password.len, max_password_len);
+        const user_len = @min(self.user_password.len, max_password_len);
+        @memcpy(opts.opwd_utf8[0..owner_len], self.owner_password[0..owner_len]);
+        @memcpy(opts.upwd_utf8[0..user_len], self.user_password[0..user_len]);
         return opts;
     }
 };
@@ -288,6 +402,130 @@ pub const LinkIterator = struct {
         };
     }
 };
+
+/// Options for `Document.insertPdf` (PyMuPDF `doc.insert_pdf()`).
+pub const InsertPdfOptions = struct {
+    /// First source page to copy (0-based; negative = first page).
+    from_page: i32 = 0,
+    /// Last source page to copy, inclusive (negative = last page). A value
+    /// smaller than `from_page` copies the range in reverse order.
+    to_page: i32 = -1,
+    /// Index in the target at which the first copied page lands (-1 = append).
+    start_at: i32 = -1,
+    /// Rotation to set on the copied pages (0, 90, 180, 270); null keeps
+    /// each page's own rotation.
+    rotate: ?i32 = null,
+    /// Also copy annotations and external (URI) links.
+    annots: bool = true,
+};
+
+/// One entry of a table of contents, see `Document.setToc`.
+pub const TocEntry = struct {
+    /// Nesting level, 1 = top level.
+    level: u32,
+    /// Entry title (UTF-8).
+    title: []const u8,
+    /// Target page, 0-based; -1 for an entry without a destination.
+    page: i32,
+};
+
+/// Output colorspace for rendering (PyMuPDF `csGRAY` / `csRGB` / `csCMYK`).
+pub const Colorspace = enum {
+    gray,
+    rgb,
+    cmyk,
+
+    fn toC(self: Colorspace, ctx: *c.c.fz_context) ?*c.c.fz_colorspace {
+        return switch (self) {
+            .gray => c.c.fz_device_gray(ctx),
+            .rgb => c.c.fz_device_rgb(ctx),
+            .cmyk => c.c.fz_device_cmyk(ctx),
+        };
+    }
+};
+
+/// Options for `Page.render` (PyMuPDF `page.get_pixmap()`).
+pub const RenderOptions = struct {
+    /// Transformation applied to the page (zoom, rotation, ...).
+    matrix: Matrix = Matrix.identity,
+    /// Resolution in dots per inch. When set it replaces `matrix` with a
+    /// uniform zoom of `dpi / 72` and is recorded in the pixmap.
+    dpi: ?f32 = null,
+    /// Output colorspace.
+    colorspace: Colorspace = .rgb,
+    /// Render on a transparent background and keep an alpha channel.
+    alpha: bool = false,
+    /// Only render this part of the page (page coordinates).
+    clip: ?Rect = null,
+    /// Draw annotations and form widgets; false renders page contents only.
+    annots: bool = true,
+};
+
+/// What `Page.applyRedactions` does with images under a redaction
+/// (PyMuPDF `PDF_REDACT_IMAGE_*`).
+pub const RedactImages = enum(c_int) {
+    /// Leave images alone.
+    none = 0,
+    /// Remove every image that touches a redaction.
+    remove = 1,
+    /// Blank out the covered pixels and keep the rest of the image.
+    pixels = 2,
+    /// Remove touched images unless they are invisible.
+    remove_unless_invisible = 3,
+};
+
+/// What `Page.applyRedactions` does with vector graphics
+/// (PyMuPDF `PDF_REDACT_LINE_ART_*`).
+pub const RedactLineArt = enum(c_int) {
+    none = 0,
+    remove_if_covered = 1,
+    remove_if_touched = 2,
+};
+
+/// What `Page.applyRedactions` does with text (PyMuPDF `PDF_REDACT_TEXT_*`).
+pub const RedactText = enum(c_int) {
+    /// Remove every character that overlaps a redaction (the secure default).
+    remove = 0,
+    /// Keep the text. INSECURE: the "redacted" text stays extractable.
+    none = 1,
+    /// Remove only invisible text (e.g. an OCR layer).
+    remove_invisible = 2,
+};
+
+/// Options for `Page.applyRedactions`.
+pub const RedactOptions = struct {
+    /// Paint a black box over each redacted area.
+    black_boxes: bool = true,
+    images: RedactImages = .pixels,
+    line_art: RedactLineArt = .remove_if_covered,
+    text: RedactText = .remove,
+};
+
+/// Copy the contents of a MuPDF buffer into allocator-owned memory.
+fn copyBuffer(ctx: *c.c.fz_context, buf: *c.c.fz_buffer, allocator: std.mem.Allocator) Error![]u8 {
+    var data_ptr: [*c]u8 = null;
+    const len = c.c.fz_buffer_storage(ctx, buf, &data_ptr);
+    const result = allocator.alloc(u8, len) catch return Error.OutOfMemory;
+    if (len > 0 and data_ptr != null) @memcpy(result, data_ptr[0..len]);
+    return result;
+}
+
+/// Copy `text` into `buf` with a terminating NUL for C APIs.
+fn toCString(buf: []u8, text: []const u8) Error![*:0]const u8 {
+    if (text.len >= buf.len) return Error.InvalidArgument;
+    if (std.mem.indexOfScalar(u8, text, 0) != null) return Error.InvalidArgument;
+    @memcpy(buf[0..text.len], text);
+    buf[text.len] = 0;
+    return @ptrCast(buf.ptr);
+}
+
+fn rectToC(rect: Rect) c.c.fz_rect {
+    return .{ .x0 = rect.x0, .y0 = rect.y0, .x1 = rect.x1, .y1 = rect.y1 };
+}
+
+fn rectFromC(rect: c.c.fz_rect) Rect {
+    return .{ .x0 = rect.x0, .y0 = rect.y0, .x1 = rect.x1, .y1 = rect.y1 };
+}
 
 /// MuPDF Document wrapper.
 pub const Document = struct {
@@ -525,6 +763,7 @@ pub const Document = struct {
     /// ```
     pub fn save(self: *Self, path: []const u8, options: SaveOptions) Error!void {
         const pdf_doc = self.asPdf() orelse return Error.NotAPdf;
+        try options.validate();
 
         // Ensure path is null-terminated
         var path_buf: [4096]u8 = undefined;
@@ -550,6 +789,62 @@ pub const Document = struct {
     /// Only works for PDF documents.
     pub fn saveIncremental(self: *Self, path: []const u8) Error!void {
         return self.save(path, .{ .incremental = true });
+    }
+
+    /// Write the document to memory (PyMuPDF `doc.tobytes()` / `doc.write()`).
+    ///
+    /// Only works for PDF documents. The caller must free the returned slice.
+    ///
+    /// ## Example
+    /// ```zig
+    /// const bytes = try doc.saveToMemory(allocator, .{ .garbage = 3 });
+    /// defer allocator.free(bytes);
+    /// ```
+    pub fn saveToMemory(self: *Self, allocator: std.mem.Allocator, options: SaveOptions) Error![]u8 {
+        const pdf_doc = self.asPdf() orelse return Error.NotAPdf;
+        try options.validate();
+        // An incremental save appends to the original file; there is no
+        // original to append to when writing to a fresh buffer.
+        if (options.incremental) return Error.InvalidArgument;
+
+        const c_opts = options.toCOptions();
+        const buf = c.c.mupdf_shim_write_document(self.ctx.ptr, pdf_doc, &c_opts);
+        if (buf == null) return Error.SaveFailed;
+        defer c.c.fz_drop_buffer(self.ctx.ptr, buf);
+        return copyBuffer(self.ctx.ptr, buf.?, allocator);
+    }
+
+    /// Whether the document is encrypted (PyMuPDF `doc.is_encrypted` reports
+    /// "still locked"; this reports whether an /Encrypt dictionary exists,
+    /// independent of authentication).
+    ///
+    /// Returns false for non-PDF documents.
+    pub fn isEncrypted(self: *Self) bool {
+        const pdf_doc = self.asPdf() orelse return false;
+        return c.c.mupdf_shim_document_is_encrypted(self.ctx.ptr, pdf_doc) != 0;
+    }
+
+    /// Permissions of the document (PyMuPDF `doc.permissions`).
+    ///
+    /// Everything is allowed for unencrypted documents and for documents
+    /// opened with the owner password.
+    pub fn permissions(self: *Self) Error!Permissions {
+        const pdf_doc = self.asPdf() orelse return Error.NotAPdf;
+        var bits: c_int = 0;
+        if (c.c.mupdf_shim_document_permissions(self.ctx.ptr, pdf_doc, &bits) != 0) return Error.MupdfError;
+        return Permissions.fromBits(bits);
+    }
+
+    /// Whether `saveIncremental` can work (PyMuPDF `doc.can_save_incrementally()`).
+    pub fn canSaveIncrementally(self: *Self) bool {
+        const pdf_doc = self.asPdf() orelse return false;
+        return c.c.mupdf_shim_can_save_incrementally(self.ctx.ptr, pdf_doc) == 1;
+    }
+
+    /// Whether the document has form fields (PyMuPDF `doc.is_form_pdf`).
+    pub fn isFormPdf(self: *Self) bool {
+        const pdf_doc = self.asPdf() orelse return false;
+        return c.c.mupdf_shim_is_form_pdf(self.ctx.ptr, pdf_doc) != 0;
     }
 
     /// Set a metadata value.
@@ -648,6 +943,132 @@ pub const Document = struct {
         if (result != 0) return Error.MupdfError;
     }
 
+    /// Insert a blank page (PyMuPDF `doc.new_page()`).
+    ///
+    /// `at`: index the new page will have (-1 = append at the end).
+    /// `page_width` / `page_height`: size in points (A4 is 595 x 842).
+    ///
+    /// Only works for PDF documents.
+    pub fn newPage(self: *Self, at: i32, page_width: f32, page_height: f32) Error!void {
+        const pdf_doc = self.asPdf() orelse return Error.NotAPdf;
+        if (!(page_width > 0) or !(page_height > 0)) return Error.InvalidArgument;
+        if (c.c.mupdf_shim_new_page(self.ctx.ptr, pdf_doc, at, page_width, page_height, 0) != 0) {
+            return Error.MupdfError;
+        }
+    }
+
+    /// Copy a page range from another PDF into this one (PyMuPDF `doc.insert_pdf()`).
+    ///
+    /// Resources shared between the copied pages (fonts, images) are copied
+    /// once. Returns the number of pages inserted.
+    ///
+    /// Not carried over: form fields, internal (page-to-page) links and the
+    /// source outline. See `InsertPdfOptions`.
+    ///
+    /// ## Example
+    /// ```zig
+    /// _ = try doc.insertPdf(&other, .{});                      // append all pages
+    /// _ = try doc.insertPdf(&other, .{ .from_page = 2, .to_page = 4, .start_at = 0 });
+    /// ```
+    pub fn insertPdf(self: *Self, src: *Self, options: InsertPdfOptions) Error!usize {
+        const dst_pdf = self.asPdf() orelse return Error.NotAPdf;
+        const src_pdf = src.asPdf() orelse return Error.NotAPdf;
+        if (dst_pdf == src_pdf) return Error.InvalidArgument;
+
+        const src_count = try src.pageCount();
+        if (src_count == 0) return 0;
+        const from = if (options.from_page < 0) 0 else options.from_page;
+        const to = if (options.to_page < 0) src_count - 1 else options.to_page;
+        if (from >= src_count or to >= src_count) return Error.PageOutOfRange;
+
+        const rotate: c_int = if (options.rotate) |r| blk: {
+            if (r != 0 and r != 90 and r != 180 and r != 270) return Error.InvalidArgument;
+            break :blk r;
+        } else -1;
+
+        const inserted = c.c.mupdf_shim_insert_pdf(
+            self.ctx.ptr,
+            dst_pdf,
+            src_pdf,
+            from,
+            to,
+            options.start_at,
+            rotate,
+            if (options.annots) 1 else 0,
+        );
+        if (inserted < 0) return Error.MupdfError;
+        return @intCast(inserted);
+    }
+
+    /// Duplicate a page within the document (PyMuPDF `doc.copy_page()`).
+    ///
+    /// `to`: index the copy will have (-1 = append at the end). The copy
+    /// shares content and resources with the original, so it costs almost no
+    /// space; annotations are not duplicated.
+    pub fn copyPage(self: *Self, page_num: i32, to: i32) Error!void {
+        const pdf_doc = self.asPdf() orelse return Error.NotAPdf;
+        if (page_num < 0 or page_num >= try self.pageCount()) return Error.PageOutOfRange;
+        if (c.c.mupdf_shim_copy_page(self.ctx.ptr, pdf_doc, page_num, to) != 0) return Error.MupdfError;
+    }
+
+    /// Move a page in front of the page currently at index `to`
+    /// (PyMuPDF `doc.move_page()`; -1 = move to the end).
+    pub fn movePage(self: *Self, page_num: i32, to: i32) Error!void {
+        const pdf_doc = self.asPdf() orelse return Error.NotAPdf;
+        if (page_num < 0 or page_num >= try self.pageCount()) return Error.PageOutOfRange;
+        if (c.c.mupdf_shim_move_page(self.ctx.ptr, pdf_doc, page_num, to) != 0) return Error.MupdfError;
+    }
+
+    /// Replace the document outline / table of contents (PyMuPDF `doc.set_toc()`).
+    ///
+    /// Entries are listed in reading order. `level` starts at 1 and may grow
+    /// by at most one from one entry to the next. An empty slice removes the
+    /// outline. `allocator` is only used for temporary copies of the titles.
+    ///
+    /// Note that `TocEntry.page` is 0-based (PyMuPDF uses 1-based page
+    /// numbers in its TOC lists).
+    ///
+    /// ## Example
+    /// ```zig
+    /// try doc.setToc(&.{
+    ///     .{ .level = 1, .title = "Introduction", .page = 0 },
+    ///     .{ .level = 2, .title = "Scope", .page = 1 },
+    /// }, allocator);
+    /// ```
+    pub fn setToc(self: *Self, entries: []const TocEntry, allocator: std.mem.Allocator) Error!void {
+        const pdf_doc = self.asPdf() orelse return Error.NotAPdf;
+        const page_count = try self.pageCount();
+
+        var arena = std.heap.ArenaAllocator.init(allocator);
+        defer arena.deinit();
+        const al = arena.allocator();
+
+        const levels = al.alloc(c_int, entries.len) catch return Error.OutOfMemory;
+        const pages = al.alloc(c_int, entries.len) catch return Error.OutOfMemory;
+        const titles = al.alloc([*c]const u8, entries.len) catch return Error.OutOfMemory;
+
+        var prev_level: u32 = 0;
+        for (entries, 0..) |entry, i| {
+            if (entry.level < 1 or entry.level > prev_level + 1) return Error.InvalidArgument;
+            if (entry.page < -1 or entry.page >= page_count) return Error.PageOutOfRange;
+            if (std.mem.indexOfScalar(u8, entry.title, 0) != null) return Error.InvalidArgument;
+            prev_level = entry.level;
+            levels[i] = @intCast(entry.level);
+            pages[i] = entry.page;
+            titles[i] = (al.dupeZ(u8, entry.title) catch return Error.OutOfMemory).ptr;
+        }
+
+        const result = c.c.mupdf_shim_set_toc(
+            self.ctx.ptr,
+            pdf_doc,
+            @intCast(entries.len),
+            levels.ptr,
+            titles.ptr,
+            pages.ptr,
+        );
+        if (result != 0) return Error.MupdfError;
+    }
+
     /// Create a new empty PDF document.
     pub fn createPdf(ctx: *Context) Error!Self {
         const pdf_doc = c.c.mupdf_shim_create_pdf(ctx.ptr);
@@ -731,6 +1152,117 @@ pub const Page = struct {
         const pdf_page = c.c.pdf_page_from_fz_page(self.doc.ctx.ptr, self.ptr);
         if (pdf_page == null) return 0;
         return c.c.mupdf_shim_page_rotation(self.doc.ctx.ptr, pdf_page);
+    }
+
+    /// Set the page rotation (PyMuPDF `page.set_rotation()`).
+    ///
+    /// `degrees` must be 0, 90, 180 or 270. Only works for PDF pages.
+    pub fn setRotation(self: *Self, degrees: i32) Error!void {
+        const pdf_page = c.c.pdf_page_from_fz_page(self.doc.ctx.ptr, self.ptr);
+        if (pdf_page == null) return Error.NotAPdf;
+        if (degrees != 0 and degrees != 90 and degrees != 180 and degrees != 270) return Error.InvalidArgument;
+        if (c.c.mupdf_shim_set_page_rotation(self.doc.ctx.ptr, pdf_page, degrees) != 0) return Error.MupdfError;
+    }
+
+    /// Render the page with full control over the result
+    /// (PyMuPDF `page.get_pixmap(matrix, dpi, colorspace, clip, alpha, annots)`).
+    ///
+    /// ## Example
+    /// ```zig
+    /// var pix = try page.render(.{ .dpi = 150, .colorspace = .gray });
+    /// defer pix.deinit();
+    /// ```
+    pub fn render(self: *Self, options: RenderOptions) Error!Pixmap {
+        const ctx_ptr = self.doc.ctx.ptr;
+        var matrix = options.matrix;
+        if (options.dpi) |dpi| {
+            if (!(dpi > 0)) return Error.InvalidArgument;
+            matrix = Matrix.scale(dpi / 72.0, dpi / 72.0);
+        }
+
+        var clip_c: c.c.fz_rect = undefined;
+        var clip_ptr: ?*const c.c.fz_rect = null;
+        if (options.clip) |clip| {
+            clip_c = rectToC(clip);
+            clip_ptr = &clip_c;
+        }
+
+        const pixmap = c.c.mupdf_shim_render_page(
+            ctx_ptr,
+            self.ptr,
+            matrix.toC(),
+            options.colorspace.toC(ctx_ptr),
+            if (options.alpha) 1 else 0,
+            clip_ptr,
+            if (options.annots) 1 else 0,
+        );
+        if (pixmap == null) return Error.PixmapCreationFailed;
+
+        if (options.dpi) |dpi| {
+            const res: c_int = @intFromFloat(@round(dpi));
+            c.c.fz_set_pixmap_resolution(ctx_ptr, pixmap, res, res);
+        }
+        return Pixmap{ .ptr = pixmap.?, .ctx = self.doc.ctx };
+    }
+
+    /// Apply all redaction annotations on the page: the covered content is
+    /// permanently removed and the annotations are deleted
+    /// (PyMuPDF `page.apply_redactions()`).
+    ///
+    /// Create the redactions first with `createAnnotation(.redact)` plus
+    /// `setRect`. Returns true if anything was redacted.
+    pub fn applyRedactions(self: *Self, options: RedactOptions) Error!bool {
+        const pdf_page = c.c.pdf_page_from_fz_page(self.doc.ctx.ptr, self.ptr);
+        if (pdf_page == null) return Error.NotAPdf;
+        const result = c.c.mupdf_shim_apply_redactions(
+            self.doc.ctx.ptr,
+            pdf_page,
+            if (options.black_boxes) 1 else 0,
+            @intFromEnum(options.images),
+            @intFromEnum(options.line_art),
+            @intFromEnum(options.text),
+        );
+        if (result < 0) return Error.MupdfError;
+        return result != 0;
+    }
+
+    /// Extract the words on the page with their bounding boxes
+    /// (PyMuPDF `page.get_text("words")`).
+    ///
+    /// The caller must call `deinit` on the result.
+    pub fn getWords(self: *Self, allocator: std.mem.Allocator, options: TextOptions) Error!text_modes.WordList {
+        var text_page = try self.extractText(options);
+        defer text_page.deinit();
+        return text_modes.extractWords(&text_page, allocator);
+    }
+
+    /// Extract the text blocks (paragraphs) on the page with their bounding
+    /// boxes (PyMuPDF `page.get_text("blocks")`).
+    ///
+    /// The caller must call `deinit` on the result.
+    pub fn getBlocks(self: *Self, allocator: std.mem.Allocator, options: TextOptions) Error!text_modes.BlockList {
+        var text_page = try self.extractText(options);
+        defer text_page.deinit();
+        return text_modes.extractBlocks(&text_page, allocator);
+    }
+
+    /// Extract the page text in one of the serialised formats
+    /// (PyMuPDF `page.get_text("html" | "xhtml" | "xml" | "json" | "rawjson")`).
+    ///
+    /// The caller must free the returned slice.
+    pub fn getTextAs(self: *Self, format: TextFormat, allocator: std.mem.Allocator, options: TextOptions) Error![]u8 {
+        var text_page = try self.extractText(options);
+        defer text_page.deinit();
+        return text_page.exportAs(format, allocator);
+    }
+
+    /// Extract the text inside a rectangle (PyMuPDF `page.get_textbox(rect)`).
+    ///
+    /// The caller must free the returned slice.
+    pub fn getTextbox(self: *Self, rect: Rect, allocator: std.mem.Allocator) Error![]u8 {
+        var text_page = try self.extractText(.{});
+        defer text_page.deinit();
+        return text_page.getTextbox(rect, allocator);
     }
 
     /// Load all links from the page.
@@ -861,7 +1393,10 @@ pub const Page = struct {
     /// with position, font, and style information.
     pub fn extractText(self: *Self, options: TextOptions) Error!TextPage {
         const c_opts = options.toC();
-        const stext = c.c.mupdf_shim_new_stext_page(self.doc.ctx.ptr, self.ptr, &c_opts);
+        const stext = if (options.annots)
+            c.c.mupdf_shim_new_stext_page_with_annots(self.doc.ctx.ptr, self.ptr, &c_opts)
+        else
+            c.c.mupdf_shim_new_stext_page(self.doc.ctx.ptr, self.ptr, &c_opts);
         if (stext == null) return Error.TextExtractionFailed;
         return TextPage{ .ptr = stext.?, .ctx_ptr = self.doc.ctx.ptr };
     }
@@ -990,6 +1525,27 @@ pub const TextOptions = struct {
     inhibit_spaces: bool = false,
     /// Dehyphenate words at line breaks.
     dehyphenate: bool = false,
+    /// Do not merge runs of differently styled text on one line: every line
+    /// then holds a single font, size and colour.
+    preserve_spans: bool = false,
+    /// Ignore text outside the visible page area (PyMuPDF `TEXT_MEDIABOX_CLIP`,
+    /// which PyMuPDF sets by default).
+    mediabox_clip: bool = false,
+    /// Compute character boxes from the glyph outlines instead of the font
+    /// metrics (PyMuPDF `TEXT_ACCURATE_BBOXES`).
+    accurate_bboxes: bool = false,
+    /// Ignore /ActualText replacements (PyMuPDF `TEXT_IGNORE_ACTUALTEXT`).
+    ignore_actualtext: bool = false,
+    /// Only extract text inside this rectangle (PyMuPDF `clip=`).
+    clip: ?Rect = null,
+    /// Also extract the text drawn by annotations and form widgets (filled-in
+    /// field values, free-text annotations). PyMuPDF always does this.
+    annots: bool = false,
+
+    /// What PyMuPDF's `get_text()` does by default: this library's defaults
+    /// plus clipping to the visible page area and the text of annotations
+    /// and form fields.
+    pub const pymupdf = TextOptions{ .mediabox_clip = true, .annots = true };
 
     fn toC(self: TextOptions) c.c.fz_stext_options {
         var flags: c_int = 0;
@@ -998,9 +1554,57 @@ pub const TextOptions = struct {
         if (self.preserve_images) flags |= 4; // FZ_STEXT_PRESERVE_IMAGES
         if (self.inhibit_spaces) flags |= 8; // FZ_STEXT_INHIBIT_SPACES
         if (self.dehyphenate) flags |= 16; // FZ_STEXT_DEHYPHENATE
+        if (self.preserve_spans) flags |= c.c.FZ_STEXT_PRESERVE_SPANS;
+        if (self.mediabox_clip) flags |= c.c.FZ_STEXT_CLIP;
+        if (self.accurate_bboxes) flags |= c.c.FZ_STEXT_ACCURATE_BBOXES;
+        if (self.ignore_actualtext) flags |= c.c.FZ_STEXT_IGNORE_ACTUALTEXT;
         var opts: c.c.fz_stext_options = std.mem.zeroes(c.c.fz_stext_options);
+        if (self.clip) |clip| {
+            flags |= c.c.FZ_STEXT_CLIP_RECT;
+            opts.clip = rectToC(clip);
+        }
         opts.flags = flags;
         return opts;
+    }
+};
+
+/// The font a character was drawn with.
+pub const Font = struct {
+    ptr: ?*c.c.fz_font,
+
+    /// Font name without the subset prefix (`ABCDEF+Helvetica` -> `Helvetica`),
+    /// which is how PyMuPDF reports it. Valid as long as the TextPage lives.
+    pub fn name(self: Font) []const u8 {
+        const full = self.fullName();
+        if (full.len > 7 and full[6] == '+') {
+            for (full[0..6]) |ch| {
+                if (ch < 'A' or ch > 'Z') return full;
+            }
+            return full[7..];
+        }
+        return full;
+    }
+
+    /// Font name exactly as stored in the document.
+    pub fn fullName(self: Font) []const u8 {
+        const s = c.c.mupdf_shim_font_name_raw(self.ptr);
+        return if (s) |p| std.mem.span(p) else "";
+    }
+
+    pub fn isBold(self: Font) bool {
+        return c.c.mupdf_shim_font_is_bold(self.ptr) != 0;
+    }
+
+    pub fn isItalic(self: Font) bool {
+        return c.c.mupdf_shim_font_is_italic(self.ptr) != 0;
+    }
+
+    pub fn isSerif(self: Font) bool {
+        return c.c.mupdf_shim_font_is_serif(self.ptr) != 0;
+    }
+
+    pub fn isMonospaced(self: Font) bool {
+        return c.c.mupdf_shim_font_is_mono(self.ptr) != 0;
     }
 };
 
@@ -1018,6 +1622,10 @@ pub const TextChar = struct {
     flags: u16,
     /// sRGB color as 0xAARRGGBB.
     argb: u32,
+    /// Font the character was drawn with.
+    font: Font = .{ .ptr = null },
+    /// Bidirectional level: even for left-to-right, odd for right-to-left.
+    bidi: u16 = 0,
 };
 
 /// Iterator over characters in a text line.
@@ -1034,6 +1642,8 @@ pub const TextCharIterator = struct {
             .size = ch.size,
             .flags = ch.flags,
             .argb = ch.argb,
+            .font = .{ .ptr = ch.font },
+            .bidi = ch.bidi,
         };
     }
 };
@@ -1054,6 +1664,7 @@ pub const TextLineIterator = struct {
             },
             .wmode = line.wmode,
             .first_char = line.first_char,
+            .dir = .{ .x = line.dir.x, .y = line.dir.y },
         };
     }
 };
@@ -1066,10 +1677,19 @@ pub const TextLine = struct {
     wmode: u8,
     /// Internal pointer (for char iteration).
     first_char: ?*c.c.fz_stext_char,
+    /// Normalised direction of the baseline ((1, 0) for ordinary horizontal text).
+    dir: Point = .{ .x = 1, .y = 0 },
 
     /// Iterate over characters in this line.
     pub fn chars(self: TextLine) TextCharIterator {
         return TextCharIterator{ .current = self.first_char };
+    }
+
+    /// Iterate over the spans of this line: runs of characters that share
+    /// font, size, colour and style (the `spans` of PyMuPDF's
+    /// `page.get_text("dict")`).
+    pub fn spans(self: TextLine) text_modes.SpanIterator {
+        return text_modes.SpanIterator.init(self);
     }
 
     /// Collect the text of this line into a string.
@@ -1117,6 +1737,8 @@ pub const TextBlockIterator = struct {
                     },
                     .block_type = .image,
                     .first_line = null,
+                    .image = block.u.i.image,
+                    .image_transform = Matrix.fromC(block.u.i.transform),
                 };
             }
         }
@@ -1138,6 +1760,10 @@ pub const TextBlock = struct {
     block_type: BlockType,
     /// Internal pointer (for line iteration, text blocks only).
     first_line: ?*c.c.fz_stext_line,
+    /// The image of an image block (borrowed; valid while the TextPage lives).
+    image: ?*c.c.fz_image = null,
+    /// Matrix mapping the unit square onto the image's place on the page.
+    image_transform: Matrix = Matrix.identity,
 
     /// Iterate over lines in this block (text blocks only).
     pub fn lines(self: TextBlock) TextLineIterator {
@@ -1193,6 +1819,63 @@ pub const TextPage = struct {
         @memcpy(result, data_ptr[0..len]);
         return result;
     }
+
+    /// Serialise the page in the given format (PyMuPDF `TextPage.extractHTML()`,
+    /// `extractXHTML()`, `extractXML()`, `extractJSON()`, `extractRAWJSON()`).
+    ///
+    /// The caller must free the returned slice.
+    pub fn exportAs(self: *TextPage, format: TextFormat, allocator: std.mem.Allocator) Error![]u8 {
+        const shim_format: c_int = switch (format) {
+            .text => return self.getText(allocator),
+            .json => return text_modes.writeDictJson(self, allocator, false),
+            .rawjson => return text_modes.writeDictJson(self, allocator, true),
+            .html => c.c.MUPDF_SHIM_STEXT_HTML,
+            .xhtml => c.c.MUPDF_SHIM_STEXT_XHTML,
+            .xml => c.c.MUPDF_SHIM_STEXT_XML,
+        };
+        const buf = c.c.mupdf_shim_stext_to_format(self.ctx_ptr, self.ptr, shim_format, 0);
+        if (buf == null) return Error.TextExtractionFailed;
+        defer c.c.fz_drop_buffer(self.ctx_ptr, buf);
+        return copyBuffer(self.ctx_ptr, buf.?, allocator);
+    }
+
+    /// Text inside a rectangle (PyMuPDF `TextPage.extractTextbox()`).
+    ///
+    /// The caller must free the returned slice.
+    pub fn getTextbox(self: *TextPage, rect: Rect, allocator: std.mem.Allocator) Error![]u8 {
+        const s = c.c.mupdf_shim_stext_copy_rect(self.ctx_ptr, self.ptr, rectToC(rect), 0);
+        if (s == null) return Error.TextExtractionFailed;
+        defer c.c.mupdf_shim_free(self.ctx_ptr, s);
+        return allocator.dupe(u8, std.mem.span(s)) catch return Error.OutOfMemory;
+    }
+
+    /// Words with bounding boxes (PyMuPDF `TextPage.extractWORDS()`).
+    pub fn getWords(self: *TextPage, allocator: std.mem.Allocator) Error!text_modes.WordList {
+        return text_modes.extractWords(self, allocator);
+    }
+
+    /// Text blocks with bounding boxes (PyMuPDF `TextPage.extractBLOCKS()`).
+    pub fn getBlocks(self: *TextPage, allocator: std.mem.Allocator) Error!text_modes.BlockList {
+        return text_modes.extractBlocks(self, allocator);
+    }
+};
+
+/// Serialisation formats for `TextPage.exportAs` / `Page.getTextAs`.
+pub const TextFormat = enum {
+    /// Plain text, same as `getText`.
+    text,
+    /// HTML fragment with absolutely positioned, styled text.
+    html,
+    /// Simplified XHTML fragment (paragraphs, no positioning).
+    xhtml,
+    /// XML with one element per character (position and font).
+    xml,
+    /// JSON in the layout of PyMuPDF's `get_text("json")`:
+    /// blocks -> lines -> spans, each span with font, size, colour and text.
+    json,
+    /// Like `json`, but every span lists its characters with their boxes
+    /// (PyMuPDF `get_text("rawjson")`).
+    rawjson,
 };
 
 /// A search hit on a page.
@@ -1482,6 +2165,128 @@ pub const Widget = struct {
         const r = c.c.mupdf_shim_widget_rect(self.ctx_ptr, self.ptr);
         return .{ .x0 = r.x0, .y0 = r.y0, .x1 = r.x1, .y1 = r.y1 };
     }
+
+    /// Fully qualified field name (PyMuPDF `widget.field_name`), e.g.
+    /// `"applicant.address.city"`. The caller must free the returned slice.
+    pub fn getName(self: *const Widget, allocator: std.mem.Allocator) Error![]u8 {
+        var probe: [1]u8 = undefined;
+        const len = c.c.mupdf_shim_widget_name(self.ctx_ptr, self.ptr, &probe, 0);
+        if (len < 0) return Error.MupdfError;
+        const buf = allocator.alloc(u8, @as(usize, @intCast(len)) + 1) catch return Error.OutOfMemory;
+        defer allocator.free(buf);
+        const written = c.c.mupdf_shim_widget_name(self.ctx_ptr, self.ptr, buf.ptr, buf.len);
+        if (written < 0) return Error.MupdfError;
+        const n = @min(@as(usize, @intCast(written)), buf.len - 1);
+        return allocator.dupe(u8, buf[0..n]) catch return Error.OutOfMemory;
+    }
+
+    /// Raw field flags, the /Ff entry (PyMuPDF `widget.field_flags`).
+    pub fn getFlags(self: *const Widget) u32 {
+        return @bitCast(c.c.mupdf_shim_widget_field_flags(self.ctx_ptr, self.ptr));
+    }
+
+    /// Maximum length of a text field, 0 if unlimited (PyMuPDF `widget.text_maxlen`).
+    pub fn getMaxLen(self: *const Widget) u32 {
+        const n = c.c.mupdf_shim_widget_max_len(self.ctx_ptr, self.ptr);
+        return if (n > 0) @intCast(n) else 0;
+    }
+
+    /// Set the value of a text field and regenerate its appearance
+    /// (PyMuPDF `widget.field_value = "..."; widget.update()`).
+    ///
+    /// Fails with `InvalidArgument` if the widget is not a text field, is
+    /// read-only, or the document rejects the value.
+    pub fn setTextValue(self: *Widget, value: []const u8) Error!void {
+        if (self.getType() != .text) return Error.InvalidArgument;
+        if (self.isReadOnly()) return Error.InvalidArgument;
+        var buf: [4096]u8 = undefined;
+        const value_z = try toCString(&buf, value);
+        const result = c.c.mupdf_shim_widget_set_text_value(self.ctx_ptr, self.ptr, value_z);
+        if (result < 0) return Error.MupdfError;
+        if (result == 0) return Error.InvalidArgument;
+    }
+
+    /// Select an option of a combo box or list box.
+    ///
+    /// Fails with `InvalidArgument` if the widget is not a choice field or
+    /// is read-only.
+    pub fn setChoiceValue(self: *Widget, value: []const u8) Error!void {
+        const widget_type = self.getType();
+        if (widget_type != .combobox and widget_type != .listbox) return Error.InvalidArgument;
+        if (self.isReadOnly()) return Error.InvalidArgument;
+        var buf: [4096]u8 = undefined;
+        const value_z = try toCString(&buf, value);
+        const result = c.c.mupdf_shim_widget_set_choice_value(self.ctx_ptr, self.ptr, value_z);
+        if (result < 0) return Error.MupdfError;
+        if (result == 0) return Error.InvalidArgument;
+    }
+
+    /// The options of a combo box or list box (PyMuPDF `widget.choice_values`).
+    ///
+    /// The strings are borrowed from the document and stay valid until the
+    /// field is modified or the page is released; the caller frees the slice.
+    pub fn getChoiceOptions(self: *const Widget, allocator: std.mem.Allocator) Error![][]const u8 {
+        const count = c.c.mupdf_shim_widget_choice_options(self.ctx_ptr, self.ptr, 0, null, 0);
+        if (count < 0) return Error.MupdfError;
+        const n: usize = @intCast(count);
+        const result = allocator.alloc([]const u8, n) catch return Error.OutOfMemory;
+        errdefer allocator.free(result);
+        if (n == 0) return result;
+
+        const raw_opts = allocator.alloc([*c]const u8, n) catch return Error.OutOfMemory;
+        defer allocator.free(raw_opts);
+        @memset(raw_opts, null);
+        if (c.c.mupdf_shim_widget_choice_options(self.ctx_ptr, self.ptr, 0, raw_opts.ptr, count) != count) {
+            return Error.MupdfError;
+        }
+        for (raw_opts, 0..) |opt, i| {
+            result[i] = if (opt) |p| std.mem.span(p) else "";
+        }
+        return result;
+    }
+
+    /// Whether a checkbox or radio button is on. False for other widget types.
+    pub fn isChecked(self: *const Widget) bool {
+        return c.c.mupdf_shim_widget_is_checked(self.ctx_ptr, self.ptr) == 1;
+    }
+
+    /// Turn a checkbox or radio button on or off
+    /// (PyMuPDF `widget.field_value = True; widget.update()`).
+    ///
+    /// Switching a radio button on switches its siblings off.
+    pub fn setChecked(self: *Widget, on: bool) Error!void {
+        const widget_type = self.getType();
+        if (widget_type != .checkbox and widget_type != .radiobutton) return Error.InvalidArgument;
+        if (self.isReadOnly()) return Error.InvalidArgument;
+        if (c.c.mupdf_shim_widget_set_checked(self.ctx_ptr, self.ptr, if (on) 1 else 0) != 0) {
+            return Error.MupdfError;
+        }
+    }
+
+    /// Set the field value from a string, whatever the widget type
+    /// (PyMuPDF `widget.field_value = value; widget.update()`).
+    ///
+    /// Text fields take the text, choice fields the option to select.
+    /// Checkboxes and radio buttons are switched off by `""`, `"Off"` or
+    /// `"false"` and on by anything else.
+    pub fn setValue(self: *Widget, value: []const u8) Error!void {
+        switch (self.getType()) {
+            .text => try self.setTextValue(value),
+            .combobox, .listbox => try self.setChoiceValue(value),
+            .checkbox, .radiobutton => {
+                const off = value.len == 0 or std.ascii.eqlIgnoreCase(value, "off") or
+                    std.ascii.eqlIgnoreCase(value, "false");
+                try self.setChecked(!off);
+            },
+            else => return Error.InvalidArgument,
+        }
+    }
+
+    /// Regenerate the widget's appearance (PyMuPDF `widget.update()`).
+    /// The setters above already do this; call it after low-level changes.
+    pub fn update(self: *Widget) Error!void {
+        if (c.c.mupdf_shim_widget_update(self.ctx_ptr, self.ptr) != 0) return Error.MupdfError;
+    }
 };
 
 /// Iterator over form widgets on a page.
@@ -1581,6 +2386,58 @@ pub const Pixmap = struct {
         const result = alloc.alloc(u8, len) catch return Error.OutOfMemory;
         @memcpy(result, data_ptr[0..len]);
         return result;
+    }
+
+    /// Whether the pixmap has an alpha channel (PyMuPDF `pix.alpha`).
+    pub fn alpha(self: *Self) bool {
+        return c.c.fz_pixmap_alpha(self.ctx.ptr, self.ptr) != 0;
+    }
+
+    /// Resolution in dots per inch (PyMuPDF `pix.xres` / `pix.yres`).
+    pub fn resolution(self: *Self) struct { xres: i32, yres: i32 } {
+        return .{ .xres = self.ptr.xres, .yres = self.ptr.yres };
+    }
+
+    /// Record a resolution in the pixmap (PyMuPDF `pix.set_dpi()`); image
+    /// formats that support it (PNG, JPEG) carry it in their header.
+    pub fn setResolution(self: *Self, xres: i32, yres: i32) void {
+        c.c.fz_set_pixmap_resolution(self.ctx.ptr, self.ptr, xres, yres);
+    }
+
+    /// Convert to another colorspace (PyMuPDF `Pixmap(colorspace, pix)`).
+    ///
+    /// Returns a new pixmap; the caller must `deinit` it.
+    pub fn convert(self: *Self, colorspace: Colorspace, keep_alpha: bool) Error!Pixmap {
+        const pix = c.c.mupdf_shim_convert_pixmap(
+            self.ctx.ptr,
+            self.ptr,
+            colorspace.toC(self.ctx.ptr),
+            if (keep_alpha) 1 else 0,
+        );
+        if (pix == null) return Error.PixmapCreationFailed;
+        return Pixmap{ .ptr = pix.?, .ctx = self.ctx };
+    }
+
+    /// Encode the pixmap as JPEG in memory (PyMuPDF `pix.tobytes("jpeg")`).
+    ///
+    /// `quality` is 1-100. JPEG has no alpha channel: pixmaps rendered with
+    /// `alpha = true` are rejected with `WriteFailed`. The caller must free
+    /// the returned slice.
+    pub fn toJpeg(self: *Self, allocator: std.mem.Allocator, quality: u8) Error![]u8 {
+        if (quality < 1 or quality > 100) return Error.InvalidArgument;
+        const buf = c.c.mupdf_shim_pixmap_to_jpeg(self.ctx.ptr, self.ptr, quality);
+        if (buf == null) return Error.WriteFailed;
+        defer c.c.fz_drop_buffer(self.ctx.ptr, buf);
+        return copyBuffer(self.ctx.ptr, buf.?, allocator);
+    }
+
+    /// Encode the pixmap as PNM (PGM for gray, PPM for RGB) in memory
+    /// (PyMuPDF `pix.tobytes("pnm")`). The caller must free the returned slice.
+    pub fn toPnm(self: *Self, allocator: std.mem.Allocator) Error![]u8 {
+        const buf = c.c.mupdf_shim_pixmap_to_pnm(self.ctx.ptr, self.ptr);
+        if (buf == null) return Error.WriteFailed;
+        defer c.c.fz_drop_buffer(self.ctx.ptr, buf);
+        return copyBuffer(self.ctx.ptr, buf.?, allocator);
     }
 
     /// Get the raw MuPDF pixmap pointer.
