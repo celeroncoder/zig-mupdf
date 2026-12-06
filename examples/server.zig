@@ -20,6 +20,13 @@
 //! the store and caches. Independent is the default because MuPDF 1.28's shared
 //! store compares un-hashed keys across documents, which can read another
 //! thread's document while it is being dropped or repaired (see VERIFICATION.md).
+//!
+//! `/text-all` extracts every page of the upload and fans the pages out over
+//! extra threads with `mupdf.batch` (each with its own independent context).
+//! Those extra threads come from one server-wide budget (`--batch-threads`,
+//! default: CPU count), so concurrent `/text-all` requests share the cores
+//! instead of each spawning a full set; a request that finds the budget used
+//! up still runs, on its worker thread alone.
 
 const std = @import("std");
 const mupdf = @import("mupdf");
@@ -57,6 +64,9 @@ const Config = struct {
     shared_store: bool = false,
     /// Total MuPDF resource store budget, split evenly across independent workers.
     store_mb: usize = 256,
+    /// Threads one /text-all request may use, including its worker; 0 = one
+    /// per CPU. The threads beyond the worker are shared by all requests.
+    batch_threads: usize = 0,
 };
 
 // ============================================
@@ -77,6 +87,11 @@ const FormData = struct {
     scale: f32 = 1.0,
     format: RenderFormat = .png,
     quality: u8 = 85,
+    /// /text-all page range: first page and one past the last (0-based).
+    start: ?i32 = null,
+    end: ?i32 = null,
+    /// A `start` or `end` field was present but not an integer.
+    bad_range: bool = false,
 };
 
 /// Output encoding for /render.
@@ -154,6 +169,16 @@ fn parseMultipart(content_type: []const u8, body: []const u8) FormData {
         } else if (std.mem.indexOf(u8, ph, "name=\"quality\"") != null) {
             const q = std.fmt.parseInt(u8, std.mem.trim(u8, cb, " \r\n"), 10) catch 85;
             result.quality = std.math.clamp(q, 1, 100);
+        } else if (std.mem.indexOf(u8, ph, "name=\"start\"") != null) {
+            result.start = std.fmt.parseInt(i32, std.mem.trim(u8, cb, " \r\n"), 10) catch blk: {
+                result.bad_range = true;
+                break :blk null;
+            };
+        } else if (std.mem.indexOf(u8, ph, "name=\"end\"") != null) {
+            result.end = std.fmt.parseInt(i32, std.mem.trim(u8, cb, " \r\n"), 10) catch blk: {
+                result.bad_range = true;
+                break :blk null;
+            };
         }
     }
     return result;
@@ -315,6 +340,81 @@ fn handleText(ctx: *mupdf.Context, stream: std.net.Stream, form: FormData) void 
     sendJson(stream, body);
 }
 
+/// Threads beyond the request's own worker that /text-all requests may use,
+/// server-wide. Set once in main() before the workers start.
+var batch_spare_threads = std.atomic.Value(usize).init(0);
+
+/// Take every spare batch thread currently available (possibly none).
+fn acquireBatchThreads() usize {
+    var avail = batch_spare_threads.load(.monotonic);
+    while (avail > 0) {
+        avail = batch_spare_threads.cmpxchgWeak(avail, 0, .monotonic, .monotonic) orelse return avail;
+    }
+    return 0;
+}
+
+fn releaseBatchThreads(n: usize) void {
+    _ = batch_spare_threads.fetchAdd(n, .monotonic);
+}
+
+/// Extract text from every page (or [start, end)) in parallel. A page that
+/// fails is reported in place with an "error" member; the rest still come back.
+fn handleTextAll(stream: std.net.Stream, form: FormData) void {
+    const file_data = form.file_data orelse { sendError(stream, "400 Bad Request", "No file"); return; };
+    if (form.bad_range) { sendError(stream, "400 Bad Request", "start and end must be integers"); return; }
+
+    const spare = acquireBatchThreads();
+    defer releaseBatchThreads(spare);
+
+    var result = mupdf.batch.textAll(allocator, file_data, "application/pdf", .{
+        .start = form.start orelse 0,
+        .end = form.end,
+        .max_threads = 1 + spare,
+        .quiet = true,
+    }) catch |err| {
+        switch (err) {
+            error.OpenFailed => sendError(stream, "400 Bad Request", "Failed to open PDF"),
+            error.InvalidArgument, error.PageOutOfRange => sendError(stream, "400 Bad Request", "Invalid page range"),
+            error.NeedsPassword, error.InvalidPassword => sendError(stream, "422 Unprocessable Entity", "Document requires a password"),
+            error.MupdfError => sendError(stream, "422 Unprocessable Entity", "Malformed page tree"),
+            else => sendError(stream, "500 Internal Server Error", "Text extraction failed"),
+        }
+        return;
+    };
+    defer result.deinit();
+
+    var max_text: usize = 0;
+    for (result.pages) |p| {
+        if (p.data) |text| max_text = @max(max_text, text.len);
+    }
+    // jsonEscape at most doubles the input and stops 6 bytes short of the end.
+    const esc_buf = allocator.alloc(u8, max_text * 2 + 8) catch { sendError(stream, "500 Internal Server Error", "OOM"); return; };
+    defer allocator.free(esc_buf);
+
+    var body = std.ArrayListUnmanaged(u8){};
+    defer body.deinit(allocator);
+    writeTextAllJson(&body, result, form.start orelse 0, esc_buf) catch { sendError(stream, "500 Internal Server Error", "OOM"); return; };
+    sendJson(stream, body.items);
+}
+
+fn writeTextAllJson(body: *std.ArrayListUnmanaged(u8), result: mupdf.batch.BatchResult, start: i32, esc_buf: []u8) !void {
+    const n_pages: i32 = @intCast(result.pages.len);
+    try body.print(allocator, "{{\"page_count\":{d},\"start\":{d},\"end\":{d},\"threads\":{d},\"failed\":{d},\"pages\":[", .{
+        result.page_count, start, start + n_pages, result.threads_used, result.failedCount(),
+    });
+    for (result.pages, 0..) |p, i| {
+        if (i > 0) try body.append(allocator, ',');
+        if (p.data) |text| {
+            try body.print(allocator, "{{\"page\":{d},\"text\":\"", .{p.page});
+            try body.appendSlice(allocator, jsonEscape(text, esc_buf));
+            try body.appendSlice(allocator, "\"}");
+        } else {
+            try body.print(allocator, "{{\"page\":{d},\"error\":\"{s}\"}}", .{ p.page, mupdf.formatError(p.err orelse error.MupdfError) });
+        }
+    }
+    try body.appendSlice(allocator, "]}");
+}
+
 fn handleSearch(ctx: *mupdf.Context, stream: std.net.Stream, form: FormData) void {
     const file_data = form.file_data orelse { sendError(stream, "400 Bad Request", "No file"); return; };
     const query = form.query orelse { sendError(stream, "400 Bad Request", "No query"); return; };
@@ -417,6 +517,7 @@ fn serveRequest(ctx: *mupdf.Context, stream: std.net.Stream, raw: []const u8) vo
 
         if (std.mem.eql(u8, request.path, "/info")) handleInfo(ctx, stream, form)
         else if (std.mem.eql(u8, request.path, "/text")) handleText(ctx, stream, form)
+        else if (std.mem.eql(u8, request.path, "/text-all")) handleTextAll(stream, form)
         else if (std.mem.eql(u8, request.path, "/search")) handleSearch(ctx, stream, form)
         else if (std.mem.eql(u8, request.path, "/render")) handleRender(ctx, stream, form)
         else sendError(stream, "404 Not Found", "Unknown endpoint");
@@ -428,6 +529,7 @@ fn serveRequest(ctx: *mupdf.Context, stream: std.net.Stream, raw: []const u8) vo
             \\  GET  /health              Health check
             \\  POST /info                PDF metadata (form: file=@doc.pdf)
             \\  POST /text                Extract text (form: file, page=0)
+            \\  POST /text-all            Extract text from all pages in parallel (form: file, start=0, end=N)
             \\  POST /search              Search text  (form: file, page=0, query=term)
             \\  POST /render              Render page  (form: file, page=0, scale=2.0,
             \\                                         format=png|png-small|jpeg, quality=85)
@@ -747,6 +849,7 @@ fn parseArgs() !Config {
                 \\  --max-header-bytes N    request line + headers limit (default 16384)
                 \\  --max-body-bytes N      Content-Length limit (default 52428800)
                 \\  --store-mb N            total MuPDF resource store budget (default 256)
+                \\  --batch-threads N       threads one /text-all request may use (default: CPU count)
                 \\  --shared-store          workers share one store via fz_clone_context
                 \\                          (default: independent context per worker)
                 \\
@@ -778,11 +881,14 @@ fn parseArgs() !Config {
             cfg.max_body_bytes = try std.fmt.parseInt(usize, value, 10);
         } else if (std.mem.eql(u8, arg, "--store-mb")) {
             cfg.store_mb = try std.fmt.parseInt(usize, value, 10);
+        } else if (std.mem.eql(u8, arg, "--batch-threads")) {
+            cfg.batch_threads = try std.fmt.parseInt(usize, value, 10);
         } else {
             return error.UnknownOption;
         }
     }
     if (cfg.workers == 0) cfg.workers = std.Thread.getCpuCount() catch 1;
+    if (cfg.batch_threads == 0) cfg.batch_threads = std.Thread.getCpuCount() catch 1;
     if (cfg.queue_capacity == 0) cfg.queue_capacity = 1;
     if (cfg.max_connections == 0) cfg.max_connections = 1;
     return cfg;
@@ -823,13 +929,15 @@ pub fn main() !void {
         return;
     };
 
+    batch_spare_threads.store(cfg.batch_threads - 1, .monotonic);
+
     for (worker_ctxs) |*wctx| {
         const t = try std.Thread.spawn(.{}, workerMain, .{ wctx, &queue });
         t.detach();
     }
 
-    std.debug.print("\n  zig-mupdf server on http://localhost:{d} ({d} workers, {s} store, read timeout {d}ms, write timeout {d}ms, max header {d}B)\n\n", .{
-        cfg.port, cfg.workers, if (cfg.shared_store) "shared" else "per-worker", cfg.read_timeout_ms, cfg.write_timeout_ms, cfg.max_header_bytes,
+    std.debug.print("\n  zig-mupdf server on http://localhost:{d} ({d} workers, {d} batch threads, {s} store, read timeout {d}ms, write timeout {d}ms, max header {d}B)\n\n", .{
+        cfg.port, cfg.workers, cfg.batch_threads, if (cfg.shared_store) "shared" else "per-worker", cfg.read_timeout_ms, cfg.write_timeout_ms, cfg.max_header_bytes,
     });
 
     var reader = Reader{ .cfg = cfg, .listener = listener, .queue = &queue };

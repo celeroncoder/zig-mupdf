@@ -133,6 +133,41 @@ Encoder alone on the 2× pixmap:
 
 `toPng` and `savePng` keep MuPDF's encoder, so library output bytes are unchanged unless the caller asks for `.fast`. The server's `format=png-small` keeps the old behaviour.
 
+## 5. Whole-document batch: sequential vs parallel
+
+`python3 benchmarks/batch_benchmark.py -n 15` (2026-12-06, re-measured on MuPDF 1.28.6 with zero-copy `openFromMemory`). Sections 1–4 time one page per call; this one times **all 72 pages** of `examples/example.pdf` per call, starting from the PDF bytes (open included). Each configuration runs in a fresh process: 3 warm-ups, then the median of 15.
+
+Machine for this section only: Intel Xeon 6975P-C, **2 vCPUs**, Zig 0.15.2 `ReleaseFast`, PyMuPDF 2.2 (MuPDF 1.28.6). It is a different, faster VM than the one used for sections 1–3, so compare within this table only.
+
+* **zig sequential** is the code path that existed before `mupdf.batch`: one context, one document, a `loadPage` + `getText` / `toPixmap` loop.
+* **zig batch, T threads** is `mupdf.batch.textAll` / `renderAll` with `max_threads = T`.
+* **PyMuPDF multiprocessing** is PyMuPDF's documented way around the GIL: N processes, each opens the file and takes every Nth page, and the text is pickled back to the parent. "New pool" creates the process pool inside the timed call; "warm pool" reuses one that already exists.
+
+| All 72 pages | median | min – max | vs zig sequential |
+|---|---:|---:|---:|
+| **Text** | | | |
+| zig sequential (before) | 692.5 ms | 672.0 – 735.3 | 1.00× |
+| zig batch, 1 thread | 680.3 ms | 674.5 – 704.5 | 1.02× |
+| **zig batch, 2 threads** | **363.7 ms** | 355.9 – 409.0 | **1.90×** |
+| PyMuPDF, in-process loop | 745.4 ms | 728.7 – 764.5 | 0.93× |
+| PyMuPDF multiprocessing, 2 procs, new pool | 418.8 ms | 401.8 – 462.3 | 1.65× |
+| PyMuPDF multiprocessing, 2 procs, warm pool | 373.9 ms | 366.6 – 413.3 | 1.85× |
+| **Render 1×, no PNG encode** | | | |
+| zig sequential (before) | 990.5 ms | 978.3 – 1016.8 | 1.00× |
+| zig batch, 1 thread | 1004.2 ms | 994.2 – 1080.4 | 0.99× |
+| **zig batch, 2 threads** | **571.0 ms** | 551.7 – 808.0 | **1.73×** |
+| PyMuPDF, in-process loop | 976.6 ms | 973.3 – 1015.9 | 1.01× |
+
+* **Text is 1.90× faster with 2 threads on 2 cores** (693 → 364 ms). The missing 0.10× is the second open of the document (this file needs xref repair on every open, about 1.8 ms; the bytes themselves are borrowed, not copied), thread start-up, and the serial page-tree and result bookkeeping.
+* **Render scales less well, 1.73×.** Each worker has its own context, so each one loads fonts and builds its glyph cache separately, and every page's pixmap is copied into the result (about 100 MB for this document).
+* **The batch API costs nothing when it cannot help.** With one thread it is within noise of the plain loop for text and 1.4% slower for render (the pixmap copy).
+* **Where Zig does not win by much:** a PyMuPDF process pool that is already running gets within 3% on text (374 vs 364 ms). The GIL stops PyMuPDF from doing this *inside one process*; it does not stop a multi-process design. What the Zig version saves is the pool itself: no worker processes to keep alive, no pickling, an in-memory document works (the pool needs a file path or has to ship the bytes to every process), and a call that has to create its pool takes 419 ms. PyMuPDF multiprocessing render was not measured: returning the pixmaps would add about 100 MB of pickling per run.
+* **Not measured: more than 2 cores.** This VM has 2 vCPUs. Workers share no MuPDF state and claim pages from an atomic counter, so there is no lock on the hot path, but the scaling beyond 2 cores is unverified.
+
+**Correctness.** Before timing, the script checks that the batch text is byte-identical to the sequential text with 1, 2, 3 and 8 threads on `example.pdf` (192,788 bytes of output), on four repository fixtures, and on a generated dense 40-page PDF. The unit tests check the same for text and, pixel for pixel, for rendering.
+
+**Server.** `POST /text-all` on the example server (2 workers, 2 batch threads) returns all 72 pages in 373–421 ms over HTTP (10 requests), against 72 separate `/text` requests at about 14 ms each (roughly 1 s, serially). Six concurrent `/text-all` requests share the one spare thread: each response reports `threads` 1 or 2, and all six bodies are identical.
+
 ## How to reproduce
 
 ```bash
@@ -153,4 +188,7 @@ python3 -m venv /tmp/venv && /tmp/venv/bin/pip install -r benchmarks/requirement
 # 4. PNG encoding (needs numpy + pillow for the corpus)
 /tmp/venv/bin/python benchmarks/make_corpus.py
 /tmp/venv/bin/python benchmarks/png_benchmark.py -n 30
+
+# 5. whole-document batch (runs zig-out/bin/mupdf-batch-bench; PyMuPDF rows are skipped if it is not installed)
+/tmp/venv/bin/python benchmarks/batch_benchmark.py -n 15 --json /tmp/batch.json
 ```

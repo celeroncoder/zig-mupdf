@@ -14,16 +14,17 @@ High-performance PDF processing library for Zig, wrapping the [MuPDF](https://mu
 - **Image extraction** -- enumerate and extract embedded images
 - **Transformations** -- full `Matrix` API (scale, rotate, translate, concat)
 - **Links & rotation** -- iterate page links, read page rotation
+- **Parallel batch operations** -- `mupdf.batch.textAll` / `renderAll` fan the pages of a document out over every CPU core, in page order, with per-page error isolation
 - **Thread safety** -- `Context.initThreadSafe()` + `clone()` for multi-threaded use
 - **Crash-safe on malformed input** -- every throwing MuPDF call is wrapped in `fz_try`; fuzzed with `zig build fuzz`
-- **HTTP server** -- multi-threaded server with `/info`, `/text`, `/search`, `/render` endpoints, request timeouts and size limits
+- **HTTP server** -- multi-threaded server with `/info`, `/text`, `/text-all`, `/search`, `/render` endpoints, request timeouts and size limits
 
 ## Quick Start
 
 ```bash
 git clone --recurse-submodules https://github.com/celeroncoder/zig-mupdf.git
 cd zig-mupdf
-zig build test          # Run 134 tests
+zig build test          # Run 153 tests
 zig build run -- examples/example.pdf   # Run pdf-info example
 ```
 
@@ -123,6 +124,45 @@ defer ctx.deinit();
 
 Documents and pages belong to the context that opened them. With clones, prefer independent contexts when threads process unrelated, untrusted documents. MuPDF 1.28's shared store compares keys across documents, and `VERIFICATION.md` (Issue 3) describes the race this causes. `Document.deinit` closes the drop-time part of that race.
 
+## Parallel batch operations
+
+`mupdf.batch` processes all pages of a document (or a range) on several threads at once. Each worker thread gets its own independent `Context` and opens its own `Document` over the caller's bytes (borrowed read-only, not copied), so no MuPDF state is shared between threads and the shared-store race above cannot occur. That is why the batch functions take the file's bytes (or a path) and not an opened `Document`.
+
+```zig
+var result = try mupdf.batch.textAllFile(allocator, "book.pdf", .{});
+defer result.deinit();
+
+for (result.pages) |p| {            // always in page order
+    if (p.data) |text| {
+        std.debug.print("page {d}: {d} bytes\n", .{ p.page, text.len });
+    } else {                        // this page failed; the others are still here
+        std.debug.print("page {d}: {s}\n", .{ p.page, mupdf.formatError(p.err.?) });
+    }
+}
+```
+
+| Function | Result per page |
+|---|---|
+| `batch.textAll(allocator, data, magic, opts)` / `textAllFile(allocator, path, opts)` | Plain text, byte-identical to `page.getText` |
+| `batch.renderAll(allocator, data, magic, opts)` / `renderAllFile(allocator, path, opts)` | Tightly packed RGB samples plus `width`, `height`, `components` (no PNG encoding) |
+
+`Options`: `start` / `end` (page range, `end` exclusive), `max_threads` (0 = one per CPU, capped at 64 and at the page count), `scale` (render only), `password`, `max_store` (resource store budget split across the workers), `quiet` (drop MuPDF warnings, which otherwise print once per worker).
+
+* **Ordering.** `result.pages[i]` is page `start + i`, whichever thread finished first.
+* **Errors.** A page that fails to load, extract or render has `data == null` and `err` set; the remaining pages are still returned. The call itself fails only when the whole document is unusable (does not open, wrong or missing password, broken page tree, invalid range).
+* **Allocator.** The allocator you pass does not have to be thread-safe; workers reach it through a mutex.
+* **Threads.** They are spawned per call and joined before it returns; the calling thread is one of the workers. If a thread cannot be spawned, the batch runs with fewer. `result.threads_used` says how many took part.
+* **Memory.** `renderAll` keeps every rendered page in memory (about 1.4 MB per US Letter page at scale 1). Use `start` / `end` to work through a large document in slices.
+
+All 72 pages of `examples/example.pdf` on a 2-vCPU VM, open included (median of 15; [full table](benchmarks/BENCHMARK_REPORT.md#5-whole-document-batch-sequential-vs-parallel)):
+
+| All pages | sequential loop | `batch`, 2 threads | speedup | PyMuPDF in-process | PyMuPDF, 2-process warm pool |
+|---|---:|---:|---:|---:|---:|
+| Text | 693 ms | **364 ms** | 1.90× | 745 ms | 374 ms |
+| Render 1×, no PNG | 990 ms | **571 ms** | 1.73× | 977 ms | not measured |
+
+PyMuPDF cannot do this inside one process because of the GIL. Its multiprocessing recipe gets close on text once the pool is running, at the cost of worker processes and pickling. Scaling beyond 2 cores has not been measured.
+
 ## HTTP Server
 
 ```bash
@@ -142,6 +182,7 @@ The main thread reads requests with a non-blocking `poll()` loop and hands only 
 | `--max-header-bytes N` | `16384` | Request line + headers limit (`431`) |
 | `--max-body-bytes N` | `52428800` | `Content-Length` limit (`413`) |
 | `--store-mb N` | `256` | Total MuPDF resource store budget, split across workers |
+| `--batch-threads N` | CPU count | Threads one `/text-all` request may use, including its worker. The extra threads are one server-wide budget shared by all concurrent `/text-all` requests |
 | `--shared-store` | off | Clone all worker contexts from one `initThreadSafe()` base (shared store and caches) instead of independent contexts |
 
 Malformed requests get `400` (bad or conflicting `Content-Length`, or a body shorter than `Content-Length`). Chunked uploads get `411`. PDFs with a broken page tree get `422`.
@@ -152,6 +193,11 @@ curl -X POST -F "file=@doc.pdf" http://localhost:8080/info
 
 # Extract text from page 0
 curl -X POST -F "file=@doc.pdf" -F "page=0" http://localhost:8080/text
+
+# Extract text from every page in parallel (optional: -F "start=10" -F "end=20")
+curl -X POST -F "file=@doc.pdf" http://localhost:8080/text-all
+# -> {"page_count":72,"start":0,"end":72,"threads":2,"failed":0,"pages":[{"page":0,"text":"..."}, ...]}
+#    a page that fails is {"page":N,"error":"..."}; the other pages are still returned
 
 # Search
 curl -X POST -F "file=@doc.pdf" -F "page=0" -F "query=hello" http://localhost:8080/search
@@ -175,7 +221,7 @@ Throughput with both servers at 2 workers (`uvicorn --workers 2`):
 
 In-process the engines are equal (both are MuPDF 1.28). Text extraction is 1.14× faster in Zig, render+PNG is 1.00–1.04×, and open is 0.97× (PyMuPDF slightly faster). The HTTP-level gains come from lower server overhead, not from the engine.
 
-See [benchmarks/BENCHMARK_REPORT.md](benchmarks/BENCHMARK_REPORT.md) for methodology and full results. To reproduce: `benchmarks/benchmark.py` (sequential), `benchmarks/concurrency_benchmark.py` (c=1/2/4/8), and `benchmarks/engine_benchmark.py` (in-process; uses `zig build bench-engine`).
+See [benchmarks/BENCHMARK_REPORT.md](benchmarks/BENCHMARK_REPORT.md) for methodology and full results. To reproduce: `benchmarks/benchmark.py` (sequential), `benchmarks/concurrency_benchmark.py` (c=1/2/4/8), `benchmarks/engine_benchmark.py` (in-process; uses `zig build bench-engine`), and `benchmarks/batch_benchmark.py` (whole-document sequential vs parallel; uses `zig build bench-batch`).
 
 ## API Reference
 
@@ -193,6 +239,7 @@ See [benchmarks/BENCHMARK_REPORT.md](benchmarks/BENCHMARK_REPORT.md) for methodo
 | `ImageInfo` | Embedded image metadata |
 | `Image` | Loaded image for extraction |
 | `Link` | Hyperlink with URI and rect |
+| `batch.BatchResult` / `batch.PageOutcome` | Ordered per-page results of `batch.textAll` / `batch.renderAll` |
 
 ### Document Methods
 
@@ -275,6 +322,7 @@ zig build test                      # Run tests
 zig build fuzz -- 3000 1            # Mutation fuzz loop (iterations, seed[, corpus dir])
 zig build bench-engine -Doptimize=ReleaseFast -- examples/example.pdf 30   # In-process engine timings
 zig build bench-open-render -Doptimize=ReleaseFast -- examples/example.pdf 20 0 2   # Per-phase open/load/render timings (no PNG)
+zig build bench-batch -Doptimize=ReleaseFast -- text examples/example.pdf 2 10   # All-pages text with 2 threads (0 = sequential)
 ```
 
 Build options:
@@ -293,6 +341,7 @@ src/
   root.zig          Public API exports
   document.zig      Document, Page, Pixmap, Matrix, TextPage, Image, etc.
   context.zig       MuPDF context wrapper
+  batch.zig         Parallel all-pages text extraction and rendering
   error.zig         Error types
   c.zig             Low-level C bindings
   text_modes.zig    Words, blocks, spans and PyMuPDF-style JSON on top of TextPage
@@ -315,6 +364,7 @@ benchmarks/
   benchmark.py      Sequential benchmark runner
   concurrency_benchmark.py  Throughput/latency at concurrency 1/2/4/8
   engine_bench.zig, engine_benchmark.py  In-process engine comparison
+  batch_bench.zig, batch_benchmark.py    Whole-document sequential vs parallel
   loadgen.py        Closed-loop load generator
 generated/
   fonts/            Base14 font data (URW CFF fonts as C arrays)

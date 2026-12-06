@@ -115,6 +115,8 @@ pub const BlockList = @import("text_modes.zig").BlockList;
 pub const Span = @import("text_modes.zig").Span;
 pub const SpanFlags = @import("text_modes.zig").SpanFlags;
 pub const SpanIterator = @import("text_modes.zig").SpanIterator;
+// Parallel batch operations (multi-threaded text extraction / rendering)
+pub const batch = @import("batch.zig");
 
 // Error handling
 pub const Error = @import("error.zig").Error;
@@ -139,4 +141,5 @@ test {
     _ = @import("text_modes.zig");
     _ = @import("parity_test.zig");
     _ = @import("migration_guide_test.zig");
+    _ = @import("batch.zig");
 }

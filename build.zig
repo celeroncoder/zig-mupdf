@@ -993,4 +993,32 @@ pub fn build(b: *std.Build) void {
 
     const or_bench_step = b.step("bench-open-render", "Run the per-phase open/render benchmark (args: pdf iterations page scale [copy])");
     or_bench_step.dependOn(&run_or_bench.step);
+
+    // ============================================
+    // Whole-document batch benchmark (sequential vs parallel)
+    // ============================================
+    const batch_bench_module = b.createModule(.{
+        .root_source_file = b.path("benchmarks/batch_bench.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+
+    batch_bench_module.addImport("mupdf", mupdf_module);
+
+    const batch_bench_exe = b.addExecutable(.{
+        .name = "mupdf-batch-bench",
+        .root_module = batch_bench_module,
+    });
+
+    b.installArtifact(batch_bench_exe);
+
+    const run_batch_bench = b.addRunArtifact(batch_bench_exe);
+    run_batch_bench.step.dependOn(b.getInstallStep());
+
+    if (b.args) |args| {
+        run_batch_bench.addArgs(args);
+    }
+
+    const batch_bench_step = b.step("bench-batch", "Run the whole-document batch benchmark (args: op pdf threads iterations)");
+    batch_bench_step.dependOn(&run_batch_bench.step);
 }

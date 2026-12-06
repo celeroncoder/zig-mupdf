@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate malformed PDF fixtures used by the issue-1 regression tests.
+"""Generate malformed PDF fixtures used by the regression tests.
 
 Each fixture has a *valid* xref table (offsets are computed), so MuPDF parses
 the broken structure as written instead of falling back to repair mode. That
@@ -69,6 +69,25 @@ def fixtures():
         FONT,
         b"<< /Type /Pages /Parent 7 0 R >>",
         b"<< /Type /Pages /Parent 6 0 R >>",
+    ])
+
+    # Three pages; the middle /Kids entry is a /Pages node that lists itself.
+    # The page count (/Count 3) and pages 0 and 2 are fine, but loading page 1
+    # throws "cycle in page tree". Used by the batch per-page error isolation
+    # tests: one bad page must not take the other two down.
+    def good_page(contents):
+        return (b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents %d 0 R"
+                b" /Resources << /Font << /F1 8 0 R >> >> >>" % contents)
+
+    fx["malformed_broken_page.pdf"] = build([
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 >>",
+        good_page(6),
+        b"<< /Type /Pages /Parent 2 0 R /Kids [4 0 R] /Count 1 >>",
+        good_page(7),
+        stream(b"BT /F1 24 Tf 72 700 Td (Page one is fine) Tj ET"),
+        stream(b"BT /F1 24 Tf 72 700 Td (Page three is fine) Tj ET"),
+        FONT,
     ])
 
     # Info dictionary is an indirect ref to a stream / garbage instead of a dict,
