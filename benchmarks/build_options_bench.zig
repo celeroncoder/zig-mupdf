@@ -114,9 +114,8 @@ pub fn main() !void {
         "\"idle\":{{\"rss_kb\":{d},\"anon_kb\":{d},\"file_kb\":{d}}}," ++
         "\"text\":{{\"rss_kb\":{d},\"anon_kb\":{d},\"file_kb\":{d}}}," ++
         "\"render\":{{\"rss_kb\":{d},\"anon_kb\":{d},\"file_kb\":{d}}}}}\n", .{
-        pages,                median(text_times),    first_text_ms,         median(render_times), text_bytes, after_render.peak_kb,
-        idle.rss_kb,          idle.anon_kb,          idle.file_kb,
-        after_text.rss_kb,    after_text.anon_kb,    after_text.file_kb,
-        after_render.rss_kb,  after_render.anon_kb,  after_render.file_kb,
+        pages,               median(text_times),   first_text_ms,        median(render_times), text_bytes,         after_render.peak_kb,
+        idle.rss_kb,         idle.anon_kb,         idle.file_kb,         after_text.rss_kb,    after_text.anon_kb, after_text.file_kb,
+        after_render.rss_kb, after_render.anon_kb, after_render.file_kb,
     }));
 }
