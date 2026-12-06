@@ -179,7 +179,6 @@ def gen_paragraphs():
 
 def gen_hyphenation():
     doc = pymupdf.open()
-    page = doc.new_page()
     lines = [
         "Words broken at the end of a line are a clas-",
         "sic problem for text extraction: the hyphen-",
@@ -189,21 +188,27 @@ def gen_hyphenation():
         "is not a hyphen, and neither is a minus -",
         "5 at the end of a line.",
     ]
-    page.insert_text((72, 72), "\n".join(lines), fontsize=12, fontname="tiro")
     # Soft hyphens (U+00AD) and a Unicode hyphen (U+2010) at line ends.
+    soft = ["Soft hy\u00adphens in\u00ad", "side and at the end of a line\u00ad", "break", "Unicode hyphen at the line end\u2010", "ing here."]
     sans = font_path("sans")
-    if sans:
-        soft = ["Soft hy\u00adphens in\u00ad", "side and at the end of a line\u00ad", "break", "Unicode hyphen at the line end\u2010", "ing here."]
-        page.insert_font(fontname="F0", fontbuffer=subset(sans, "".join(soft)))
-        page.insert_text((72, 260), "\n".join(soft), fontsize=12, fontname="F0")
-    else:
+    if not sans:
         note("hyphenation: no DejaVu Sans, soft hyphen lines left out")
-    # A narrow justified column, where lines end in hyphens by chance.
-    page.insert_textbox((320, 300, 440, 800), "state-of-the-art self-contained well-being mother-in-law twenty-one co-operate re-enter " * 4, fontsize=10, fontname="helv", align=pymupdf.TEXT_ALIGN_JUSTIFY)
-    # A hyphenated word broken across two blocks and across two columns.
-    page.insert_text((72, 420), "End of the first para-", fontsize=12)
-    page.insert_text((72, 480), "graph in a new block.", fontsize=12)
-    page.insert_text((72, 560), "The line ends with a hyphen-", fontsize=12)
+    # Joining hyphenated lines depends on where the next line starts, so the
+    # same content is repeated on rotated pages.
+    for rot in (0, 90, 180, 270):
+        page = doc.new_page()
+        page.insert_text((72, 72), "\n".join(lines), fontsize=12, fontname="tiro")
+        if sans:
+            page.insert_font(fontname="F0", fontbuffer=subset(sans, "".join(soft)))
+            page.insert_text((72, 260), "\n".join(soft), fontsize=12, fontname="F0")
+        # A narrow justified column, where lines end in hyphens by chance.
+        page.insert_textbox((320, 300, 440, 800), "state-of-the-art self-contained well-being mother-in-law twenty-one co-operate re-enter " * 4, fontsize=10, fontname="helv", align=pymupdf.TEXT_ALIGN_JUSTIFY)
+        # A hyphenated word broken across two blocks, and a hyphen that ends
+        # the last line of the page.
+        page.insert_text((72, 420), "End of the first para-", fontsize=12)
+        page.insert_text((72, 480), "graph in a new block.", fontsize=12)
+        page.insert_text((72, 560), "The line ends with a hyphen-", fontsize=12)
+        page.set_rotation(rot)
     return finish(doc)
 
 
