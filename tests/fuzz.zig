@@ -78,7 +78,15 @@ fn exercise(ctx: *mupdf.Context, data: []const u8, alloc: std.mem.Allocator) voi
     var doc = mupdf.Document.openFromMemory(ctx, data, "application/pdf") catch return;
     defer doc.deinit();
 
+    // Password state: the getters must not undo authenticate() (KHU-26), and
+    // a failed attempt after a good one restores the good key.
+    _ = val(doc.needsPassword());
     _ = val(doc.authenticate(""));
+    _ = val(doc.authenticate("user-pw")); // tests/fixtures/password_*.pdf
+    _ = val(doc.authenticate("wrong"));
+    _ = val(doc.needsPassword());
+    _ = doc.isEncrypted();
+    _ = doc.hasEncryption();
     var meta = doc.getAllMetadata(alloc) catch null;
     if (meta) |*m| m.deinit();
 

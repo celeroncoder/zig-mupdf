@@ -384,7 +384,7 @@ test "Document.saveToMemory round-trips" {
     var again = try reopen(&ctx, bytes);
     defer again.deinit();
     try testing.expectEqual(@as(i32, 3), try again.pageCount());
-    try testing.expect(!again.isEncrypted());
+    try testing.expect(!again.hasEncryption());
     try testing.expect((try again.permissions()).copy);
 
     try testing.expectError(Error.InvalidArgument, doc.saveToMemory(al, .{ .incremental = true }));
@@ -437,7 +437,7 @@ test "Document.saveToMemory encrypts with passwords and permissions" {
         defer al.free(plain);
         var open_doc = try reopen(&ctx, plain);
         defer open_doc.deinit();
-        try testing.expect(!open_doc.isEncrypted());
+        try testing.expect(!open_doc.hasEncryption());
         try testing.expect(!try open_doc.needsPassword());
     }
 }

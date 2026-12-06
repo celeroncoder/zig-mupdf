@@ -538,8 +538,26 @@ pub const Document = struct {
     ptr: *c.c.fz_document,
     /// Reference to the context (needed for most operations).
     ctx: *Context,
+    /// Password state, kept here so the getters never ask MuPDF again (see
+    /// `needsPassword`).
+    pw: PasswordState = .{},
 
     const Self = @This();
+
+    /// Longest password `authenticate` accepts, in bytes.
+    pub const max_password_len = 255;
+
+    const PasswordState = struct {
+        /// Whether a password is needed to open the document; null until
+        /// first asked. Always answered before the first `authenticate`.
+        needs_password: ?bool = null,
+        /// Whether `authenticate` has succeeded.
+        authenticated: bool = false,
+        /// The password MuPDF's current key comes from: the last one
+        /// `authenticate` accepted, or "" when it opened without one.
+        password_len: u8 = 0,
+        password: [max_password_len]u8 = undefined,
+    };
 
     /// Open a document from a file path.
     pub fn open(ctx: *Context, path: []const u8) Error!Self {
@@ -625,6 +643,7 @@ pub const Document = struct {
     pub fn deinit(self: *Self) void {
         c.c.mupdf_shim_drop_document(self.ctx.ptr, self.ptr);
         self.ptr = undefined;
+        std.crypto.secureZero(u8, &self.pw.password);
     }
 
     /// Get the number of pages in the document.
@@ -641,23 +660,66 @@ pub const Document = struct {
         return Page.load(self, page_num);
     }
 
-    /// Check if the document needs a password.
+    /// Whether the document needs a password to open (PyMuPDF
+    /// `doc.needs_pass`): true for a PDF with a non-empty user password.
+    ///
+    /// Like PyMuPDF it stays true after a successful `authenticate`; use
+    /// `isEncrypted` to know whether the document is still locked.
+    ///
+    /// Safe to call at any time. MuPDF answers this question by retrying the
+    /// empty password, which replaces the key of an earlier `authenticate`
+    /// and makes every later stream read decrypt to garbage (PyMuPDF's
+    /// `needs_pass` has that problem). The answer is therefore computed once,
+    /// before any `authenticate`, and cached.
     pub fn needsPassword(self: *Self) Error!bool {
+        if (self.pw.needs_password) |needs| return needs;
         const result = c.c.mupdf_shim_needs_password(self.ctx.ptr, self.ptr);
         if (result < 0) return Error.MupdfError;
+        self.pw.needs_password = result != 0;
         return result != 0;
     }
 
-    /// Authenticate with a password.
+    /// Whether the document is still locked (PyMuPDF `doc.is_encrypted`):
+    /// it needs a password and `authenticate` has not succeeded yet. False
+    /// for unencrypted documents and for ones with an empty user password.
     ///
-    /// Returns true if authentication succeeded, false for a wrong password.
+    /// Use `hasEncryption` to know whether the file is encrypted at all.
+    pub fn isEncrypted(self: *Self) bool {
+        if (self.pw.authenticated) return false;
+        // If MuPDF cannot even say, the document is not usable as unlocked.
+        return self.needsPassword() catch true;
+    }
+
+    /// Authenticate with a password (PyMuPDF `doc.authenticate(pw)`).
+    ///
+    /// Returns true if authentication succeeded, false for a wrong password
+    /// or one longer than `max_password_len`. After a success, a later failed
+    /// attempt (say a wrong guess at the owner password) leaves the document
+    /// unlocked with the password that worked.
     pub fn authenticate(self: *Self, password: []const u8) Error!bool {
-        var pass_buf: [256]u8 = undefined;
-        if (password.len >= pass_buf.len) {
-            return false;
+        if (password.len > max_password_len) return false;
+        // Answer needsPassword() now: asking MuPDF later would undo this.
+        _ = try self.needsPassword();
+
+        if (try self.tryPassword(password)) {
+            @memcpy(self.pw.password[0..password.len], password);
+            self.pw.password_len = @intCast(password.len);
+            self.pw.authenticated = true;
+            return true;
         }
+        // MuPDF dropped the previous key while trying this password; put back
+        // the one that worked (the empty password when none was needed).
+        if (self.pw.authenticated or !self.pw.needs_password.?) {
+            _ = try self.tryPassword(self.pw.password[0..self.pw.password_len]);
+        }
+        return false;
+    }
+
+    fn tryPassword(self: *Self, password: []const u8) Error!bool {
+        var pass_buf: [max_password_len + 1]u8 = undefined;
         @memcpy(pass_buf[0..password.len], password);
         pass_buf[password.len] = 0;
+        defer std.crypto.secureZero(u8, &pass_buf);
 
         const result = c.c.mupdf_shim_authenticate_password(self.ctx.ptr, self.ptr, &pass_buf);
         if (result < 0) return Error.MupdfError;
@@ -819,12 +881,13 @@ pub const Document = struct {
         return copyBuffer(self.ctx.ptr, buf.?, allocator);
     }
 
-    /// Whether the document is encrypted (PyMuPDF `doc.is_encrypted` reports
-    /// "still locked"; this reports whether an /Encrypt dictionary exists,
-    /// independent of authentication).
+    /// Whether the file is encrypted at all (has an /Encrypt dictionary),
+    /// whether or not it has been unlocked and even when the user password
+    /// is empty. PyMuPDF has no flag for this; its `doc.metadata["encryption"]`
+    /// is set in the same cases.
     ///
     /// Returns false for non-PDF documents.
-    pub fn isEncrypted(self: *Self) bool {
+    pub fn hasEncryption(self: *Self) bool {
         const pdf_doc = self.asPdf() orelse return false;
         return c.c.mupdf_shim_document_is_encrypted(self.ctx.ptr, pdf_doc) != 0;
     }
