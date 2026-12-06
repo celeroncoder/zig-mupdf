@@ -935,7 +935,7 @@ def main():
     parser.add_argument("paths", nargs="*")
     parser.add_argument("--dump-bin", default=DUMP_BIN)
     parser.add_argument("-v", "--verbose", action="store_true", help="print the differing pages")
-    args = parser.parse_args()
+    args = parser.parse_intermixed_args()
     pymupdf.TOOLS.mupdf_display_errors(False)
     pymupdf.TOOLS.mupdf_display_warnings(False)
     if args.command == "generate":
