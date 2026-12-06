@@ -2,6 +2,7 @@
 //!
 //! Takes the PDFs in tests/fixtures/, applies random byte-level mutations and
 //! runs every mutant through open -> count -> metadata -> load page -> bound ->
+//! hasDrawings (aborts the page run at the first path) -> countDrawings ->
 //! text -> render -> PNG. Any MuPDF exception that escapes a fz_try aborts the
 //! process (exit 1), so simply finishing the loop is the pass criterion.
 //!
@@ -87,6 +88,11 @@ fn exercise(ctx: *mupdf.Context, data: []const u8, alloc: std.mem.Allocator) voi
 
         const b = val(page.bounds()) orelse continue;
         _ = page.rotation();
+
+        // hasDrawings stops interpretation with a MuPDF abort; the text and
+        // render calls below then reuse the same page after it.
+        _ = val(page.hasDrawings());
+        _ = val(page.countDrawings());
 
         if (page.getText(alloc)) |text| alloc.free(text) else |_| {}
 

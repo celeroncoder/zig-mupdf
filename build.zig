@@ -791,6 +791,7 @@ pub fn build(b: *std.Build) void {
         .files = &.{
             "src/mupdf_shim.c",
             "src/mupdf_shim_parity.c",
+            "src/mupdf_shim_drawings.c",
         },
         .flags = mupdf_cflags,
     });
@@ -1053,4 +1054,29 @@ pub fn build(b: *std.Build) void {
 
     const ba_bench_step = b.step("bench-before-after", "Run the shared before/after benchmark (args: op pdf [--iters N ...])");
     ba_bench_step.dependOn(&run_ba_bench.step);
+
+    // ============================================
+    // hasDrawings / countDrawings parity + timing tool
+    // ============================================
+    const drawings_bench_module = b.createModule(.{
+        .root_source_file = b.path("benchmarks/drawings_bench.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    drawings_bench_module.addImport("mupdf", mupdf_module);
+
+    const drawings_bench_exe = b.addExecutable(.{
+        .name = "mupdf-drawings-bench",
+        .root_module = drawings_bench_module,
+    });
+    b.installArtifact(drawings_bench_exe);
+
+    const run_drawings_bench = b.addRunArtifact(drawings_bench_exe);
+    run_drawings_bench.step.dependOn(b.getInstallStep());
+    if (b.args) |args| {
+        run_drawings_bench.addArgs(args);
+    }
+
+    const drawings_bench_step = b.step("bench-drawings", "List or time hasDrawings/countDrawings (args: list <file>... | time <file> <page> [iterations])");
+    drawings_bench_step.dependOn(&run_drawings_bench.step);
 }

@@ -529,6 +529,29 @@ defer worker_doc.deinit();
 A document and everything loaded from it belongs to the context that opened
 it; do not pass pages between threads.
 
+## Does a page have vector graphics?
+
+```python
+has_vectors = bool(page.get_drawings())
+n_paths = len(page.get_drawings())
+```
+
+```zig
+const has_vectors = try page.hasDrawings();
+const n_paths = try page.countDrawings();
+std.debug.print("vectors: {}, paths: {d}\n", .{ has_vectors, n_paths });
+```
+
+Both give the same answer as PyMuPDF on every page, because they count the
+same things: filled and stroked paths in the page contents, form XObjects,
+tiling patterns, soft masks, annotations and widgets. A path still counts
+when it is invisible, zero-size, off the page or clipped away. Clip paths,
+text (Type 3 glyphs included), images and shadings do not count, and neither
+does content in a hidden layer or a hidden annotation. `hasDrawings` stops
+reading the page at the first path and allocates nothing for it, so use it
+when you only need `bool(...)`. The path details (`items`, colours, `rect`,
+`extended=True` clips and groups) are not available.
+
 ## Not available yet
 
 If your script depends on one of these, it cannot be ported today:
@@ -536,7 +559,8 @@ If your script depends on one of these, it cannot be ported today:
 - drawing onto pages: `insert_text`, `insert_textbox`, `insert_image`,
   `insert_htmlbox`, `draw_*`, `Shape`, `TextWriter`, `show_pdf_page`
 - EPUB, MOBI, FB2, HTML, TXT and Office input; `Story`
-- `find_tables`, `get_drawings`
+- `find_tables`; the path details of `get_drawings` (only `bool()` and `len()`
+  have equivalents, see above)
 - OCR
 - `xref_*` object access, embedded files, layers (OCGs), page labels
 - creating links and form fields (`insert_link`, `add_widget`)

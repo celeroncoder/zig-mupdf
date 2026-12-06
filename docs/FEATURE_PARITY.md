@@ -33,10 +33,10 @@ Status meanings:
 | Redaction | 2 | 0 | 0 |
 | Forms (widgets) | 9 | 2 | 4 |
 | Content creation (drawing, inserting text) | 0 | 0 | 10 |
-| Vector graphics and tables | 0 | 0 | 4 |
+| Vector graphics and tables | 1 | 0 | 4 |
 | Geometry helpers | 3 | 2 | 2 |
 | Other | 2 | 1 | 6 |
-| **Total** | **87** | **22** | **79** |
+| **Total** | **88** | **22** | **79** |
 
 Reading and transforming existing PDFs (extract, render, search, merge,
 split, encrypt, redact, annotate, fill forms, bookmarks) is covered.
@@ -68,7 +68,8 @@ Ranked by how often they stop a migration:
 2. **Reflowable and office formats**: EPUB, MOBI, FB2, HTML, TXT and Office
    input is compiled out of the bundled MuPDF (needs HarfBuzz); PyMuPDF opens
    them. `Story`, `insert_htmlbox` and `convert_to_pdf` depend on the same code.
-3. **Tables and vector graphics**: `find_tables`, `get_drawings`.
+3. **Tables and vector graphics**: `find_tables`, `get_drawings` path details
+   (`page.hasDrawings` / `countDrawings` cover `bool()` / `len()`).
 4. **OCR**: `get_textpage_ocr`, `pdfocr_save` (Tesseract is not bundled).
 5. **Low-level object access**: `xref_object`, `xref_stream`, `update_object`,
    `xref_get_key` / `xref_set_key`. PyMuPDF scripts use these as an escape hatch.
@@ -311,7 +312,8 @@ Ranked by how often they stop a migration:
 
 | PyMuPDF | zig-mupdf | Status | Notes |
 |---|---|---|---|
-| `page.get_drawings()`, `get_cdrawings()` | - | MISSING | |
+| `bool(page.get_drawings())`, `len(page.get_drawings())` | `page.hasDrawings()`, `page.countDrawings()` | SUPPORTED | Same result as PyMuPDF on every page of a 1,900-page corpus (`benchmarks/drawings_parity.py`). `hasDrawings` stops at the first path and allocates nothing for it: 0.01 ms vs 158 ms for `get_drawings()` on a 25,000-path page. |
+| `page.get_drawings()` path details (`items`, colours, `rect`, ...), `extended=True`, `get_cdrawings()` | - | MISSING | Only presence and count are exposed. |
 | `page.cluster_drawings()` | - | MISSING | |
 | `page.find_tables()` | - | MISSING | |
 | `page.recolor()`, `doc.recolor()` | - | MISSING | |
