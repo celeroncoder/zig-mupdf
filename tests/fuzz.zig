@@ -96,6 +96,7 @@ fn exercise(ctx: *mupdf.Context, data: []const u8, alloc: std.mem.Allocator) voi
         var pix = page.toPixmap(scale, 0) catch continue;
         defer pix.deinit();
         if (pix.toPng(alloc)) |png| alloc.free(png) else |_| {}
+        if (pix.toPngWith(alloc, .{ .compression = .fast })) |png| alloc.free(png) else |_| {}
     }
 }
 

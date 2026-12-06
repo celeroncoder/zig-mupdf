@@ -156,7 +156,7 @@ curl -X POST -F "file=@doc.pdf" -F "page=0" http://localhost:8080/text
 # Search
 curl -X POST -F "file=@doc.pdf" -F "page=0" -F "query=hello" http://localhost:8080/search
 
-# Render page to PNG
+# Render page to PNG (fast encoder; format=png-small for MuPDF's slower, smaller PNG; format=jpeg&quality=85 for JPEG)
 curl -X POST -F "file=@doc.pdf" -F "page=0" -F "scale=2" -o page.png http://localhost:8080/render
 ```
 
@@ -186,7 +186,7 @@ See [benchmarks/BENCHMARK_REPORT.md](benchmarks/BENCHMARK_REPORT.md) for methodo
 | `Context` | MuPDF context (one per thread; `init()`, `initThreadSafe()`, `clone()`) |
 | `Document` | Opened document (PDF, XPS, SVG, CBZ, or image; see [Supported formats](#supported-formats)) |
 | `Page` | Single page with render/text/search/images |
-| `Pixmap` | Rendered pixel buffer with PNG export |
+| `Pixmap` | Rendered pixel buffer with PNG/JPEG export |
 | `Matrix` | 2D affine transformation |
 | `TextPage` | Structured text with block/line/char iteration |
 | `SearchHit` | Search result with bounding quad |
@@ -250,6 +250,17 @@ page.getImages(allocator)                        // Image list
 page.loadImage(xref)                             // Load image by xref
 page.loadLinks()                                 // Link list
 ```
+
+### Pixmap encoding
+
+```zig
+pixmap.savePng(path)                                       // PNG file (MuPDF encoder)
+pixmap.toPng(allocator)                                    // PNG bytes (MuPDF encoder: zlib 6, no row filter)
+pixmap.toPngWith(allocator, .{ .compression = .fast })     // PNG bytes, ~3-4x faster encode
+pixmap.toJpeg(allocator, 85)                               // JPEG bytes (no alpha)
+```
+
+`.fast` writes the same pixels (verified lossless against `.default`) with zlib level 1 and a filter picked from the content: text/vector pages are ~8-18% larger, photo-heavy pages ~30% smaller. A 2x text page goes from 37 ms to 13 ms end to end (render + encode). The HTTP server uses `.fast` for `/render`. See [Section 4 of the benchmark report](benchmarks/BENCHMARK_REPORT.md#4-png-encoding-khu-8).
 
 ## Building from Source
 
