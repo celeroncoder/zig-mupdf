@@ -412,7 +412,7 @@ const Snippet21 = struct {
     }
 };
 
-const Snippet21 = struct {
+const Snippet22 = struct {
     var ctx: mupdf.Context = undefined;
     var doc: mupdf.Document = undefined;
     var page: mupdf.Page = undefined;
@@ -447,4 +447,5 @@ test "migration guide snippets compile" {
     _ = &Snippet19.run;
     _ = &Snippet20.run;
     _ = &Snippet21.run;
+    _ = &Snippet22.run;
 }
