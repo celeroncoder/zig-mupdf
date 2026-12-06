@@ -5,8 +5,11 @@ High-performance PDF processing library for Zig, wrapping the [MuPDF](https://mu
 ## Features
 
 - **Document handling** -- open from file or memory, metadata read/write, save with options
-- **Page rendering** -- render pages to PNG at any scale via `Pixmap`
-- **Text extraction** -- plain text, structured (block/line/char with positions, fonts, sizes)
+- **Page rendering** -- render at any scale or DPI, gray/RGB/CMYK, alpha, clip; PNG, JPEG and PNM output
+- **PDF editing** -- merge and split (`insertPdf`), blank pages, copy/move/delete/rotate pages, write bookmarks
+- **Security** -- save with AES/RC4 encryption, passwords and permissions; true redaction
+- **Annotations & forms** -- create and edit annotations, read and fill form fields
+- **Text extraction** -- plain text, words, blocks, spans (font, size, colour), JSON/HTML/XML, clip rectangles
 - **Search** -- find text on pages with hit rectangles
 - **Image extraction** -- enumerate and extract embedded images
 - **Transformations** -- full `Matrix` API (scale, rotate, translate, concat)
@@ -20,7 +23,7 @@ High-performance PDF processing library for Zig, wrapping the [MuPDF](https://mu
 ```bash
 git clone --recurse-submodules https://github.com/celeroncoder/zig-mupdf.git
 cd zig-mupdf
-zig build test          # Run 109 tests
+zig build test          # Run 134 tests
 zig build run -- examples/example.pdf   # Run pdf-info example
 ```
 
@@ -48,6 +51,9 @@ Other trimmed features:
 - **Fonts:** only the 14 standard PDF fonts (URW Base14 clones) are built in. The Noto fallback fonts and the CJK fonts are compiled out (`-DTOFU -DTOFU_CJK`). PDFs that *embed* their fonts (the common case) render and extract correctly in any script. Text drawn with a **non-embedded** CJK, Arabic, Devanagari or other non-Latin font has no fallback font, so it renders as blank/missing glyphs. Text extraction still returns the Unicode if the PDF maps it.
 - **HarfBuzz text shaping:** not compiled. It is only needed for laying out reflowable formats (HTML/EPUB) and some annotation/form appearance generation, not for rendering existing PDF content.
 - **OCR** (Tesseract/Leptonica) and **JavaScript** (MuJS, PDF form scripts) are compiled out (`FZ_ENABLE_OCR=0`, `FZ_ENABLE_JS=0`).
+
+Coming from PyMuPDF? See the [migration guide](docs/MIGRATION.md) and the
+[feature parity matrix](docs/FEATURE_PARITY.md).
 
 ## Usage
 
@@ -197,7 +203,14 @@ doc.pageCount()                             // Number of pages (Error!i32: fails
 doc.loadPage(n)                             // Load page by index
 doc.getMetadata(key, allocator)             // Single metadata value
 doc.getAllMetadata(allocator)                // All metadata
-doc.save(path, options)                     // Save with options
+doc.save(path, options)                     // Save with options (garbage, clean, encryption, ...)
+doc.saveToMemory(allocator, options)        // Save to a byte slice
+doc.isEncrypted() / doc.permissions()       // Security state
+doc.insertPdf(&src, options)                // Merge a page range from another PDF
+doc.newPage(at, width, height)              // Blank page
+doc.copyPage(n, to) / doc.movePage(n, to)   // Duplicate / reorder
+doc.deletePage(n) / doc.rearrangePages(order)
+doc.loadOutline() / doc.setToc(entries, allocator)  // Read / write bookmarks
 doc.isPdf()                                 // Document properties
 doc.needsPassword() / doc.authenticate(pw)  // Error!bool
 ```
@@ -209,8 +222,17 @@ page.bounds() / page.width() / page.height()   // Dimensions (Error!Rect / Error
 page.rotation()                                  // Rotation (0/90/180/270)
 page.toPixmap(scale, rotation)                   // Render to pixmap
 page.toPixmapWithMatrix(matrix)                  // Render with matrix
+page.render(options)                             // Render with dpi, colorspace, alpha, clip, annots
+page.setRotation(degrees)                        // Rotate the page
 page.getText(allocator)                          // Plain text
-page.extractText(options)                        // Structured TextPage
+page.getWords(allocator, options)                // Words with boxes
+page.getBlocks(allocator, options)               // Paragraph blocks with boxes
+page.getTextAs(format, allocator, options)       // html / xhtml / xml / json / rawjson
+page.getTextbox(rect, allocator)                 // Text inside a rectangle
+page.extractText(options)                        // Structured TextPage (blocks/lines/spans/chars)
+page.createAnnotation(type) / getAnnotations()   // Annotations
+page.applyRedactions(options)                    // Permanently remove redacted content
+page.getWidgets()                                // Form fields (read and fill)
 page.search(needle, allocator)                   // Search hits
 page.getImages(allocator)                        // Image list
 page.loadImage(xref)                             // Load image by xref
@@ -249,7 +271,13 @@ src/
   context.zig       MuPDF context wrapper
   error.zig         Error types
   c.zig             Low-level C bindings
+  text_modes.zig    Words, blocks, spans and PyMuPDF-style JSON on top of TextPage
   mupdf_shim.h/c    C shim for bitfields and safe error handling
+  mupdf_shim_parity.h/c  C shim for the PyMuPDF-parity features
+  parity_test.zig   Tests for those features (expected values from PyMuPDF)
+docs/
+  FEATURE_PARITY.md  What PyMuPDF offers vs what is here
+  MIGRATION.md       PyMuPDF -> zig-mupdf recipes (snippets compiled by the tests)
 examples/
   pdf_info.zig      CLI example
   server.zig        HTTP server
