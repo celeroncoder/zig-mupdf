@@ -528,7 +528,7 @@ EPUB, HTML, TXT, FB2 and Office fail to open, yet README, `root.zig`, `context.z
 * README: new **Supported formats** section with a per-format table (PDF, XPS, SVG, CBZ/ZIP/TAR, images ✅; EPUB, HTML, TXT, FB2/MOBI, Office ❌, each with its `FZ_ENABLE_*` flag). It also lists the font limits (Base14 only; Noto and CJK compiled out, so non-embedded CJK or other non-Latin fonts have no fallback), no HarfBuzz, and no OCR or JS.
 * Doc comments in `root.zig`, `context.zig` and `document.zig`, plus the `pdf_info.zig` output, corrected.
 * New test: `compiled-in format matrix matches README Supported formats table`. Supported formats must open with ≥1 page, and unsupported ones must fail with `error.OpenFailed`.
-* **Optional build options (`-Dharfbuzz`, `-Dcjk-fonts`, `-Dhtml`): not done.** HarfBuzz is C++ and would need its own compile unit and flags. CJK/Noto fonts need several MB of generated font C sources (`generated/fonts` only has Base14), and HTML/EPUB need gumbo plus HarfBuzz together. I couldn't add these cleanly, and verified, in this PR without risking the default build.
+* **Optional build options (`-Dharfbuzz`, `-Dcjk-fonts`, `-Dhtml`): not done.** HarfBuzz is C++ and would need its own compile unit and flags. CJK/Noto fonts need several MB of generated font C sources (`generated/fonts` only has Base14), and HTML/EPUB need gumbo plus HarfBuzz together. I couldn't add these cleanly, and verified, in this PR without risking the default build. *(Done later: `-Dcjk-fonts` and `-Dhtml` exist and are on by default, see [docs/BUILD_OPTIONS.md](docs/BUILD_OPTIONS.md); the format table above describes the build as it was then.)*
 
 ### Found while re-verifying: Debug builds couldn't open SVG/XPS/CBZ at all
 

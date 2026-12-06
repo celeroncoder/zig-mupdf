@@ -17,6 +17,13 @@ fontTools installed):
     python scripts/text_parity.py generate OUT_DIR       # write the generated corpus
     python scripts/text_parity.py golden                 # rewrite tests/fixtures/pymupdf_text
 
+zig-mupdf's text depends on two build options (-Dcjk-fonts, -Dhtml, see
+docs/BUILD_OPTIONS.md). `check` asks the dump binary how it was built: with an
+option off, the corpus document that needs it is reported as a known
+difference instead of a failure, and the reflowable documents (HTML, EPUB,
+FB2, TXT in tests/fixtures/pymupdf_text/reflowable) are left out when the
+HTML engine is not built.
+
 `golden` regenerates the corpus in tests/fixtures/pymupdf_text together with
 the PyMuPDF output (`<name>.json`) that `zig build test` compares against.
 The corpus needs the DejaVu fonts, and Noto Sans Devanagari and Noto Sans
@@ -35,6 +42,8 @@ import pymupdf
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 GOLDEN_DIR = os.path.join(ROOT, "tests", "fixtures", "pymupdf_text")
+# Reflowable documents (HTML, EPUB, FB2, TXT): only a `-Dhtml` build opens them.
+REFLOW_DIR = os.path.join(GOLDEN_DIR, "reflowable")
 DUMP_BIN = os.path.join(ROOT, "zig-out", "bin", "mupdf-text-parity-dump")
 PASSWORDS = {"encrypted.pdf": "secret"}
 
@@ -795,13 +804,22 @@ def gen_rich_text_no_appearance():
     return data
 
 
-# Documents whose text differs from PyMuPDF for a known reason (see "Known
-# differences" in docs/FEATURE_PARITY.md). `check` reports them without
-# failing, and fails if one of them starts to match.
+# Corpus documents whose text differs from PyMuPDF unless zig-mupdf is built
+# with the named option (see "Known differences" in docs/FEATURE_PARITY.md):
+# name -> (build option that removes the difference, reason). `check` reports
+# them without failing when the option is off, and fails if the document
+# matches although the option is off or differs although it is on.
 KNOWN_DIFFERENCES = {
-    "cjk_not_embedded.pdf": "no CJK fallback font in the build",
-    "rich_text_no_appearance.pdf": "no rich text layout (HTML engine) in the build",
+    "cjk_not_embedded.pdf": ("cjk_fonts", "no CJK fallback font in the build (-Dcjk-fonts=false)"),
+    "rich_text_no_appearance.pdf": ("html", "no rich text layout in the build (-Dhtml=false)"),
 }
+
+
+def build_features(dump_bin):
+    """Build options of the dump binary, e.g. {"cjk_fonts": True, "html": False}."""
+    out = subprocess.run([dump_bin, "--features"], capture_output=True, text=True, check=True).stdout
+    return {key: value == "1" for key, value in (line.split("=") for line in out.split())}
+
 
 GENERATORS = {
     "columns": gen_columns,
@@ -820,6 +838,56 @@ GENERATORS = {
     "cjk_not_embedded": gen_cjk_not_embedded,
     "rich_text_no_appearance": gen_rich_text_no_appearance,
     "long_document": gen_long_document,
+}
+
+
+def gen_reflow_html():
+    body = "".join(
+        f"<h2>Chapter {i}</h2><p>{LOREM * 2}</p><p><b>Bold</b>, <i>italic</i> and <code>monospaced</code> text. {PANGRAMS}</p>"
+        "<ul><li>first item</li><li>second item, long enough to wrap around the end of the line in the default layout</li></ul>"
+        for i in (1, 2)
+    )
+    table = "<table><tr><td>cell a1</td><td>cell b1</td></tr><tr><td>cell a2</td><td>cell b2</td></tr></table>"
+    return f"<html><head><title>Reflowable HTML</title></head><body><h1>Reflowable HTML</h1>{body}{table}<p>x<sup>2</sup> and H<sub>2</sub>O.</p></body></html>".encode()
+
+
+def gen_reflow_epub():
+    import io
+    import zipfile
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        def add(name, data, stored=False):
+            info = zipfile.ZipInfo(name, date_time=(2026, 1, 1, 0, 0, 0))
+            info.compress_type = zipfile.ZIP_STORED if stored else zipfile.ZIP_DEFLATED
+            z.writestr(info, data)
+
+        add("mimetype", "application/epub+zip", stored=True)
+        add("META-INF/container.xml", '<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>')
+        add("content.opf", '<?xml version="1.0"?><package xmlns="http://www.idpf.org/2007/opf" version="2.0" unique-identifier="id"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Reflowable EPUB</dc:title><dc:language>en</dc:language><dc:identifier id="id">zig-mupdf-reflow</dc:identifier></metadata><manifest><item id="c1" href="c1.xhtml" media-type="application/xhtml+xml"/><item id="c2" href="c2.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="c1"/><itemref idref="c2"/></spine></package>')
+        for n in (1, 2):
+            add(f"c{n}.xhtml", f'<?xml version="1.0"?><html xmlns="http://www.w3.org/1999/xhtml"><head><title>Part {n}</title></head><body><h1>Part {n}</h1><p>{LOREM * 3}</p><p style="text-align:justify">{PANGRAMS * 2}</p></body></html>')
+    return buf.getvalue()
+
+
+def gen_reflow_fb2():
+    paragraphs = "".join(f"<p>{LOREM}{PANGRAMS}</p>" for _ in range(3))
+    return (
+        '<?xml version="1.0" encoding="utf-8"?><FictionBook xmlns="http://www.gribuser.ru/xml/fictionbook/2.0">'
+        "<description><title-info><book-title>Reflowable FB2</book-title></title-info></description>"
+        f"<body><section><title><p>Chapter</p></title>{paragraphs}</section></body></FictionBook>"
+    ).encode()
+
+
+def gen_reflow_txt():
+    return (("A plain text file. " + LOREM + "\n\n" + PANGRAMS + "\n") * 3).encode()
+
+
+REFLOW_GENERATORS = {
+    "wrapped.html": gen_reflow_html,
+    "wrapped.epub": gen_reflow_epub,
+    "wrapped.fb2": gen_reflow_fb2,
+    "wrapped.txt": gen_reflow_txt,
 }
 
 
@@ -913,9 +981,14 @@ def collect(args):
     return paths
 
 
-def default_inputs():
+def default_inputs(features):
     fixtures = os.path.join(ROOT, "tests", "fixtures")
-    return collect([fixtures, os.path.join(ROOT, "examples", "example.pdf"), GOLDEN_DIR])
+    paths = collect([fixtures, os.path.join(ROOT, "examples", "example.pdf"), GOLDEN_DIR])
+    if features["html"]:
+        paths += sorted(os.path.join(REFLOW_DIR, name) for name in REFLOW_GENERATORS)
+    else:
+        note("built without -Dhtml: the reflowable documents in tests/fixtures/pymupdf_text/reflowable are not compared")
+    return paths
 
 
 def describe(pages):
@@ -927,7 +1000,9 @@ def describe(pages):
 def check(paths, dump_bin, verbose):
     if not os.path.exists(dump_bin):
         sys.exit(f"{dump_bin} not found: run `zig build -Doptimize=ReleaseFast` first")
-    print(f"PyMuPDF {pymupdf.VersionBind}, MuPDF {pymupdf.mupdf_version}; {len(paths)} documents")
+    features = build_features(dump_bin)
+    paths = paths or default_inputs(features)
+    print(f"PyMuPDF {pymupdf.VersionBind}, MuPDF {pymupdf.mupdf_version}; {len(paths)} documents; zig-mupdf built with " + ", ".join(f"{k}={'on' if v else 'off'}" for k, v in features.items()))
     failures = 0
     totals = {v: [0, 0] for v in VARIANTS}
     rows = []
@@ -935,7 +1010,9 @@ def check(paths, dump_bin, verbose):
     zig = {variant: zig_output(paths, variant, dump_bin) for variant in VARIANTS}
     for path in paths:
         name = os.path.relpath(path, ROOT) if path.startswith(ROOT) else path
-        known = KNOWN_DIFFERENCES.get(os.path.basename(path)) if os.path.dirname(path) == GOLDEN_DIR else None
+        option, known = KNOWN_DIFFERENCES.get(os.path.basename(path), (None, None)) if os.path.dirname(path) == GOLDEN_DIR else (None, None)
+        if option and features[option]:
+            known = None  # built with the option: must match like any other
         cells = []
         differs = False
         for variant in VARIANTS:
@@ -971,7 +1048,7 @@ def check(paths, dump_bin, verbose):
                 notes.append(f"known difference, {name}: {known}")
             else:
                 failures += 1
-                notes.append(f"FAIL {name} now matches: remove it from KNOWN_DIFFERENCES and from the docs")
+                notes.append(f"FAIL {name} matches although {option} is off: update KNOWN_DIFFERENCES and the docs")
         rows.append((name, cells))
     width = max(len(r[0]) for r in rows)
     print(f"{'document':<{width}}  " + "  ".join(f"{v:<12}" for v in VARIANTS))
@@ -984,25 +1061,36 @@ def check(paths, dump_bin, verbose):
     return failures
 
 
+def write_golden(path):
+    text = {}
+    for variant in VARIANTS:
+        pages = reference(path, variant)
+        assert pages is not None and None not in pages, path
+        text[variant] = [p.decode("utf-8") for p in pages]
+    # A variant page equal to the default page is stored as null.
+    for variant in VARIANTS:
+        if variant != "default":
+            text[variant] = [None if page == base else page for page, base in zip(text[variant], text["default"])]
+    json_path = path[:-4] + ".json" if path.endswith(".pdf") else path + ".json"
+    with open(json_path, "w", encoding="utf-8") as f:
+        json.dump({"pymupdf": pymupdf.VersionBind, "mupdf": pymupdf.mupdf_version, "text": text}, f, ensure_ascii=True, indent=1)
+        f.write("\n")
+    print(f"{os.path.relpath(path, ROOT)}: {len(text['default'])} pages, {os.path.getsize(path)} bytes")
+
+
 def golden():
-    os.makedirs(GOLDEN_DIR, exist_ok=True)
-    for name in os.listdir(GOLDEN_DIR):
-        if name.endswith((".pdf", ".json")):
-            os.remove(os.path.join(GOLDEN_DIR, name))
+    os.makedirs(REFLOW_DIR, exist_ok=True)
+    for folder in (GOLDEN_DIR, REFLOW_DIR):
+        for name in os.listdir(folder):
+            if os.path.isfile(os.path.join(folder, name)) and not name.startswith("."):
+                os.remove(os.path.join(folder, name))
     for path in generate(GOLDEN_DIR):
-        text = {}
-        for variant in VARIANTS:
-            pages = reference(path, variant)
-            assert pages is not None and None not in pages, path
-            text[variant] = [p.decode("utf-8") for p in pages]
-        # A variant page equal to the default page is stored as null.
-        for variant in VARIANTS:
-            if variant != "default":
-                text[variant] = [None if page == base else page for page, base in zip(text[variant], text["default"])]
-        with open(path[:-4] + ".json", "w", encoding="utf-8") as f:
-            json.dump({"pymupdf": pymupdf.VersionBind, "mupdf": pymupdf.mupdf_version, "text": text}, f, ensure_ascii=True, indent=1)
-            f.write("\n")
-        print(f"{os.path.relpath(path, ROOT)}: {len(text['default'])} pages, {os.path.getsize(path)} bytes")
+        write_golden(path)
+    for name, gen in REFLOW_GENERATORS.items():
+        path = os.path.join(REFLOW_DIR, name)
+        with open(path, "wb") as f:
+            f.write(gen())
+        write_golden(path)
 
 
 def main():
@@ -1022,7 +1110,7 @@ def main():
     elif args.command == "golden":
         golden()
     else:
-        paths = collect(args.paths) if args.paths else default_inputs()
+        paths = collect(args.paths) if args.paths else None
         sys.exit(1 if check(paths, args.dump_bin, args.verbose) else 0)
 
 

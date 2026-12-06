@@ -7,6 +7,8 @@
 //! be opened gives `<file name>.open_error`, a page that cannot be extracted
 //! `<file name>.p<N>.error`.
 //!
+//! `text-parity-dump --features` prints the build options of the binary.
+//!
 //! Modes: `default` is `getTextAs(.text_pymupdf, TextOptions.pymupdf)`, which
 //! is PyMuPDF's `get_text("text")`; `dehyphenate` adds `.dehyphenate`; `plain`
 //! turns off `preserve_ligatures` and `preserve_whitespace`; `mupdf` is
@@ -24,6 +26,16 @@ pub fn main() !void {
 
     const args = try std.process.argsAlloc(allocator);
     defer std.process.argsFree(allocator, args);
+    if (args.len == 2 and std.mem.eql(u8, args[1], "--features")) {
+        // One "name=0|1" per line: the build options this binary was built with.
+        var buf: [64]u8 = undefined;
+        const text = try std.fmt.bufPrint(&buf, "cjk_fonts={d}\nhtml={d}\n", .{
+            @intFromBool(mupdf.build_options.cjk_fonts),
+            @intFromBool(mupdf.build_options.html),
+        });
+        try std.fs.File.stdout().writeAll(text);
+        return;
+    }
     if (args.len < 3) {
         std.debug.print("usage: text-parity-dump <out_dir> [--mode=default|dehyphenate|plain|mupdf] [--password=PW] <file>...\n", .{});
         std.process.exit(2);

@@ -21,7 +21,7 @@ Status meanings:
 
 | Area | Supported | Partial | Missing |
 |---|---:|---:|---:|
-| Opening, saving, security | 13 | 2 | 4 |
+| Opening, saving, security | 14 | 2 | 3 |
 | Document structure and metadata | 6 | 2 | 13 |
 | Page tree editing | 9 | 1 | 1 |
 | Page geometry | 4 | 1 | 4 |
@@ -36,7 +36,7 @@ Status meanings:
 | Vector graphics and tables | 1 | 0 | 4 |
 | Geometry helpers | 3 | 2 | 2 |
 | Other | 2 | 1 | 6 |
-| **Total** | **92** | **20** | **79** |
+| **Total** | **93** | **20** | **78** |
 
 Reading and transforming existing PDFs (extract, render, search, merge,
 split, encrypt, redact, annotate, fill forms, bookmarks) is covered.
@@ -65,9 +65,10 @@ Ranked by how often they stop a migration:
 1. **Writing page content**: `insert_text`, `insert_textbox`, `insert_image`,
    `insert_htmlbox`, `draw_*`, `Shape`, `TextWriter`, `show_pdf_page`
    (watermarks, stamps, page numbers, N-up).
-2. **Reflowable and office formats**: EPUB, MOBI, FB2, HTML, TXT and Office
-   input is compiled out of the bundled MuPDF (needs HarfBuzz); PyMuPDF opens
-   them. `Story`, `insert_htmlbox` and `convert_to_pdf` depend on the same code.
+2. **Laying out reflowable documents**: EPUB, MOBI, FB2, HTML, TXT and Office
+   files open and extract like in PyMuPDF, but only at PyMuPDF's default page
+   size: there is no `doc.layout()`, `Story`, `insert_htmlbox` or
+   `convert_to_pdf`.
 3. **Tables and vector graphics**: `find_tables`, `get_drawings` path details
    (`page.hasDrawings` / `countDrawings` cover `bool()` / `len()`).
 4. **OCR**: `get_textpage_ocr`, `pdfocr_save` (Tesseract is not bundled).
@@ -88,7 +89,7 @@ Ranked by how often they stop a migration:
 | `pymupdf.open(stream=, filetype=)` | `Document.openFromMemory(&ctx, data, magic)` | SUPPORTED | The data must outlive the document. |
 | `pymupdf.open()` (new empty PDF) | `Document.createPdf(&ctx)` | SUPPORTED | |
 | Input formats: PDF, XPS, SVG, CBZ, images | same | SUPPORTED | See README "Supported formats". |
-| Input formats: EPUB, MOBI, FB2, HTML, TXT, Office | - | MISSING | Compiled out of the bundled MuPDF. |
+| Input formats: EPUB, MOBI, FB2, HTML/XHTML, TXT, Office | same | SUPPORTED | Needs the HTML engine (`-Dhtml`, on by default, see [BUILD_OPTIONS.md](BUILD_OPTIONS.md)). Laid out at 400 x 600 pt with 11 pt text like PyMuPDF, so pages and text match; text in scripts that need the Noto fonts (Arabic, Hebrew, Devanagari, ...) wraps differently. Markdown is not built. |
 | `doc.close()` | `doc.deinit()` | SUPPORTED | |
 | `doc.needs_pass`, `doc.authenticate(pw)` | `doc.needsPassword()`, `doc.authenticate(pw)` | PARTIAL | `authenticate` returns a bool, not PyMuPDF's 1/2/4/6 code saying whether the user or owner password matched. `needsPassword()` stays true after `authenticate`, like `needs_pass`, but it is safe to call at any time: PyMuPDF's `needs_pass` after `authenticate` retries the empty password and breaks decryption. A failed `authenticate` after a successful one keeps the document unlocked. |
 | `doc.is_encrypted` | `doc.isEncrypted()` | SUPPORTED | Same meaning: true while the document still needs a password, false after `authenticate`. `doc.hasEncryption()` tells whether the file is encrypted at all (even with an empty user password). |
@@ -243,37 +244,48 @@ default flags, with `TEXT_DEHYPHENATE`, and with `TEXT_PRESERVE_LIGATURES`
 and `TEXT_PRESERVE_WHITESPACE` turned off. With PyMuPDF 2.2 every page is
 byte-identical in all three settings on:
 
-- `tests/fixtures/*.pdf` and `examples/example.pdf` (109 pages);
-- the generated corpus in `tests/fixtures/pymupdf_text` (65 pages:
+- `tests/fixtures/*.pdf` and `examples/example.pdf` (111 pages);
+- the generated corpus in `tests/fixtures/pymupdf_text` (67 pages:
   multi-column text, wrapped and justified paragraphs, hyphenation,
   ligatures, odd whitespace and spacing, rotated pages and rotated text,
   empty pages, Cyrillic, Greek, Hebrew, Arabic, CJK, Hangul, Devanagari, Thai
   and non-BMP characters, vertical writing, annotations and form fields, text
-  on the page edges, unmapped and unusual characters), which
-  `zig build test` checks against PyMuPDF's stored output. Two more
-  one-page documents there show the known differences below;
-- the 165 PDFs of PyMuPDF's own test suite (1441 pages), except one page
-  that falls under the second known difference below.
+  on the page edges, unmapped and unusual characters, CJK fonts that are
+  not embedded, rich text form fields), which `zig build test` checks
+  against PyMuPDF's stored output;
+- the 165 PDFs of PyMuPDF's own test suite (1441 pages);
+- reflowable documents: `tests/fixtures/pymupdf_text/reflowable` (HTML, EPUB,
+  FB2 and TXT with wrapped paragraphs, 7 pages, checked by `zig build test`)
+  and the 18 EPUB, MOBI, FB2, HTML, XHTML, TXT, DOCX and HWPX files of
+  PyMuPDF's test suite (639 pages).
 
-Known differences, each pinned by a test in `src/pymupdf_text_test.zig`.
-Both come from how the bundled MuPDF is built, not from the text mode, and
-affect `getText` and the other text calls in the same way:
+That holds for the default build. Two build options, both on by default,
+are needed for it ([BUILD_OPTIONS.md](BUILD_OPTIONS.md) has what they cost).
+With an option off, one difference appears; it then affects `getText` and
+the other text calls in the same way, and a test in
+`src/pymupdf_text_test.zig` pins it:
 
-1. **CJK text in fonts that are not embedded.** PyMuPDF bundles a CJK
-   fallback font (Droid Sans Fallback); this build has none (`TOFU_CJK`).
-   A CJK font that is neither embedded nor replaceable fails to load, MuPDF
-   substitutes a Latin font, and the two-byte character codes come out as
-   single bytes: the text of such a font is wrong, not just differently
-   laid out. CJK text in embedded fonts is identical.
+1. **`-Dcjk-fonts=false`: CJK text in fonts that are not embedded.** PyMuPDF
+   bundles a CJK fallback font (Droid Sans Fallback). Without it, a CJK font
+   that is neither embedded nor replaceable fails to load, MuPDF substitutes
+   a Latin font, and the two-byte character codes come out as single bytes:
+   the text of such a font is wrong, not just differently laid out. CJK text
+   in embedded fonts is identical.
    (`tests/fixtures/pymupdf_text/cjk_not_embedded.pdf`)
-2. **Form fields and free-text annotations that have no appearance stream
-   and need rich text layout** (a `/RV` rich value, a `/DS` default style,
-   or text outside the base-14 encodings). MuPDF builds the missing
-   appearance with its HTML engine, which is compiled out here
-   (`FZ_ENABLE_HTML=0`), so the plain value is drawn instead or nothing at
-   all. Fields and annotations that carry an appearance stream, which is the
-   normal case, are identical.
+2. **`-Dhtml=false`: form fields and free-text annotations that have no
+   appearance stream and need rich text layout** (a `/RV` rich value, a `/DS`
+   default style, or text outside the base-14 encodings). MuPDF builds the
+   missing appearance with its HTML engine; without it the plain value is
+   drawn instead, or nothing at all. Fields and annotations that carry an
+   appearance stream, which is the normal case, are identical. One page of
+   PyMuPDF's test suite (`test-2333.pdf`) is of this kind.
    (`tests/fixtures/pymupdf_text/rich_text_no_appearance.pdf`)
+
+One difference remains in every build: PyMuPDF also bundles the Noto fonts
+for other scripts (14 MB), this build does not. In a reflowable document,
+text in a script that Charis SIL and Droid Sans Fallback do not cover
+(Arabic, Hebrew, Devanagari, ...) has the same characters as in PyMuPDF but
+its lines break at different places. No PDF in the comparison was affected.
 
 Not text differences, but worth knowing:
 

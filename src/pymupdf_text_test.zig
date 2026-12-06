@@ -13,12 +13,18 @@ const Context = @import("context.zig").Context;
 const document = @import("document.zig");
 const Document = document.Document;
 const TextOptions = document.TextOptions;
+const build_options = @import("build_options");
 
 const corpus_dir = "tests/fixtures/pymupdf_text";
 
-/// Corpus documents whose text is known to differ from PyMuPDF; see "Known
-/// differences" in docs/FEATURE_PARITY.md. Each has its own test below.
-const known_differences = [_][]const u8{ "cjk_not_embedded", "rich_text_no_appearance" };
+/// Corpus documents whose text differs from PyMuPDF unless the build option
+/// in the second field is on; see "Known differences" in
+/// docs/FEATURE_PARITY.md. Each has its own test below.
+const KnownDifference = struct { name: []const u8, fixed_by: bool };
+const known_differences = [_]KnownDifference{
+    .{ .name = "cjk_not_embedded", .fixed_by = build_options.cjk_fonts },
+    .{ .name = "rich_text_no_appearance", .fixed_by = build_options.html },
+};
 
 /// Layout of `<name>.json`. A null page of a variant equals the default page.
 const Golden = struct {
@@ -70,37 +76,83 @@ test "text_pymupdf is byte-identical to PyMuPDF get_text('text') on the corpus" 
         if (!std.mem.endsWith(u8, entry.name, ".json")) continue;
         const stem = entry.name[0 .. entry.name.len - ".json".len];
         for (known_differences) |known| {
-            if (std.mem.eql(u8, stem, known)) continue :next_file;
+            if (!known.fixed_by and std.mem.eql(u8, stem, known.name)) continue :next_file;
         }
 
-        var path_buf: [std.fs.max_path_bytes]u8 = undefined;
-        const golden = try loadGoldenFile(try std.fmt.bufPrint(&path_buf, "{s}/{s}", .{ corpus_dir, entry.name }));
-        defer golden.deinit();
-        const text = golden.value.text;
-
-        var doc = try Document.open(&ctx, try std.fmt.bufPrint(&path_buf, "{s}/{s}.pdf", .{ corpus_dir, stem }));
-        defer doc.deinit();
-        try testing.expectEqual(text.default.len, @as(usize, @intCast(try doc.pageCount())));
-
-        var dehyphenate = TextOptions.pymupdf;
-        dehyphenate.dehyphenate = true;
-        var plain = TextOptions.pymupdf;
-        plain.preserve_ligatures = false;
-        plain.preserve_whitespace = false;
-
-        for (text.default, text.dehyphenate, text.plain, 0..) |default, dehyphenated, plain_text, n| {
-            errdefer std.debug.print("\nmismatch in {s}.pdf, page {d}\n", .{ stem, n });
-            try expectPage(&doc, n, TextOptions.pymupdf, default);
-            try expectPage(&doc, n, dehyphenate, dehyphenated orelse default);
-            try expectPage(&doc, n, plain, plain_text orelse default);
-            pages += 1;
-        }
+        var json_buf: [std.fs.max_path_bytes]u8 = undefined;
+        var doc_buf: [std.fs.max_path_bytes]u8 = undefined;
+        pages += try expectDocumentMatchesGolden(
+            &ctx,
+            try std.fmt.bufPrint(&doc_buf, "{s}/{s}.pdf", .{ corpus_dir, stem }),
+            try std.fmt.bufPrint(&json_buf, "{s}/{s}", .{ corpus_dir, entry.name }),
+        );
         documents += 1;
     }
 
     // The corpus must not silently go missing.
     try testing.expect(documents >= 14);
     try testing.expect(pages >= 65);
+}
+
+/// Compare every page of a document, in the three flag settings, with the
+/// PyMuPDF output stored in `json_path`. Returns the number of pages.
+fn expectDocumentMatchesGolden(ctx: *Context, doc_path: []const u8, json_path: []const u8) !usize {
+    const golden = try loadGoldenFile(json_path);
+    defer golden.deinit();
+    const text = golden.value.text;
+
+    var doc = try Document.open(ctx, doc_path);
+    defer doc.deinit();
+    try testing.expectEqual(text.default.len, @as(usize, @intCast(try doc.pageCount())));
+
+    var dehyphenate = TextOptions.pymupdf;
+    dehyphenate.dehyphenate = true;
+    var plain = TextOptions.pymupdf;
+    plain.preserve_ligatures = false;
+    plain.preserve_whitespace = false;
+
+    for (text.default, text.dehyphenate, text.plain, 0..) |default, dehyphenated, plain_text, n| {
+        errdefer std.debug.print("\nmismatch in {s}, page {d}\n", .{ doc_path, n });
+        try expectPage(&doc, n, TextOptions.pymupdf, default);
+        try expectPage(&doc, n, dehyphenate, dehyphenated orelse default);
+        try expectPage(&doc, n, plain, plain_text orelse default);
+    }
+    return text.default.len;
+}
+
+test "reflowable documents (HTML, EPUB, FB2, TXT) give PyMuPDF's pages and text: needs -Dhtml" {
+    // Without the HTML engine these formats do not open at all (see the
+    // format matrix test in document.zig).
+    if (!build_options.html) return error.SkipZigTest;
+
+    var ctx = try Context.init();
+    defer ctx.deinit();
+
+    // PyMuPDF lays a reflowable document out at 400 x 600 points with 11 point
+    // text when it opens it; `Document.open` does the same.
+    const dir = corpus_dir ++ "/reflowable/";
+    inline for (.{ "wrapped.html", "wrapped.epub", "wrapped.fb2", "wrapped.txt" }) |name| {
+        _ = try expectDocumentMatchesGolden(&ctx, dir ++ name, dir ++ name ++ ".json");
+
+        var doc = try Document.open(&ctx, dir ++ name);
+        defer doc.deinit();
+        var page = try doc.loadPage(0);
+        defer page.deinit();
+        const bounds = try page.bounds();
+        try testing.expectApproxEqAbs(@as(f32, 400), bounds.x1 - bounds.x0, 0.01);
+        try testing.expectApproxEqAbs(@as(f32, 600), bounds.y1 - bounds.y0, 0.01);
+    }
+
+    // The same from memory, the way the server opens an upload: MuPDF picks
+    // the format from the content even when the caller says PDF.
+    const bytes = try std.fs.cwd().readFileAlloc(testing.allocator, dir ++ "wrapped.epub", 1 << 20);
+    defer testing.allocator.free(bytes);
+    var doc = try Document.openFromMemory(&ctx, bytes, "application/pdf");
+    defer doc.deinit();
+    const golden = try loadGoldenFile(dir ++ "wrapped.epub.json");
+    defer golden.deinit();
+    try testing.expect(!doc.isPdf());
+    try expectPage(&doc, 0, TextOptions.pymupdf, golden.value.text.default[0]);
 }
 
 test "text_pymupdf: a line per line, no separator between blocks, on the repository fixtures" {
@@ -262,12 +314,13 @@ test "text_pymupdf works on non-PDF documents" {
 }
 
 // ============================================================================
-// Known differences from PyMuPDF (docs/FEATURE_PARITY.md, "Known differences").
-// These tests pin the difference: when one fails because the output now
-// matches, move the document out of `known_differences` and update the docs.
+// Differences from PyMuPDF that depend on how MuPDF is built
+// (docs/FEATURE_PARITY.md, "Known differences"). With the build option on,
+// the corpus test above requires these documents to match like any other;
+// with it off, the tests below pin what comes out instead.
 // ============================================================================
 
-test "known difference: text in CJK fonts that are not embedded" {
+test "CJK text in fonts that are not embedded: needs -Dcjk-fonts" {
     var ctx = try Context.init();
     defer ctx.deinit();
     var doc = try Document.open(&ctx, corpus_dir ++ "/cjk_not_embedded.pdf");
@@ -281,13 +334,17 @@ test "known difference: text in CJK fonts that are not embedded" {
     const expected = golden.value.text.default[0];
     // PyMuPDF decodes the CJK lines with its bundled Droid Sans Fallback.
     try testing.expect(std.mem.startsWith(u8, expected, latin ++ "简体中文 china-s 非嵌入\n"));
-    // This build has no CJK font to stand in, MuPDF falls back to a Latin
-    // font and the two-byte codes come out as single bytes.
-    try testing.expect(std.mem.startsWith(u8, text, latin));
-    try testing.expect(std.mem.indexOf(u8, text, "简体中文") == null);
+    if (build_options.cjk_fonts) {
+        try testing.expectEqualStrings(expected, text);
+    } else {
+        // No CJK font to stand in: MuPDF falls back to a Latin font and the
+        // two-byte codes come out as single bytes.
+        try testing.expect(std.mem.startsWith(u8, text, latin));
+        try testing.expect(std.mem.indexOf(u8, text, "简体中文") == null);
+    }
 }
 
-test "known difference: fields without an appearance stream that need rich text layout" {
+test "fields without an appearance stream that need rich text layout: needs -Dhtml" {
     var ctx = try Context.init();
     defer ctx.deinit();
     var doc = try Document.open(&ctx, corpus_dir ++ "/rich_text_no_appearance.pdf");
@@ -298,9 +355,14 @@ test "known difference: fields without an appearance stream that need rich text 
     const text = try pymupdfText(&doc, 0, TextOptions.pymupdf);
     defer testing.allocator.free(text);
     const shared = "Page text above the fields\nFree text with a default style\n";
+    const expected = golden.value.text.default[0];
     // PyMuPDF lays out the field's rich value (/RV) with MuPDF's HTML engine.
-    try testing.expectEqualStrings(shared ++ "Rich value line one\nand line two\n", golden.value.text.default[0]);
-    // That engine is compiled out here, so the field shows its plain value.
-    try testing.expect(std.mem.startsWith(u8, text, shared));
-    try testing.expect(std.mem.indexOf(u8, text, "Rich value") == null);
+    try testing.expectEqualStrings(shared ++ "Rich value line one\nand line two\n", expected);
+    if (build_options.html) {
+        try testing.expectEqualStrings(expected, text);
+    } else {
+        // Without that engine the field shows its plain value.
+        try testing.expect(std.mem.startsWith(u8, text, shared));
+        try testing.expect(std.mem.indexOf(u8, text, "Rich value") == null);
+    }
 }

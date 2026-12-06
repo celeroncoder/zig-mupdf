@@ -662,7 +662,9 @@ If your script depends on one of these, it cannot be ported today:
 
 - drawing onto pages: `insert_text`, `insert_textbox`, `insert_image`,
   `insert_htmlbox`, `draw_*`, `Shape`, `TextWriter`, `show_pdf_page`
-- EPUB, MOBI, FB2, HTML, TXT and Office input; `Story`
+- `Story`, `doc.layout()` and `convert_to_pdf` (EPUB, MOBI, FB2, HTML, TXT
+  and Office files open and extract like in PyMuPDF, at PyMuPDF's default
+  page size, but cannot be laid out at another size)
 - `find_tables`; the path details of `get_drawings` (only `bool()` and `len()`
   have equivalents, see above)
 - OCR

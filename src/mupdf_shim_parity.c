@@ -219,6 +219,22 @@ fz_rect mupdf_shim_pymupdf_char_bbox(fz_context *ctx, const fz_stext_line *line,
     return r;
 }
 
+int mupdf_shim_layout_like_pymupdf(fz_context *ctx, fz_document *doc)
+{
+    int result = 0;
+    if (doc == NULL) return -1;
+    fz_try(ctx)
+    {
+        if (fz_is_document_reflowable(ctx, doc))
+            fz_layout_document(ctx, doc, 400, 600, 11);
+    }
+    fz_catch(ctx)
+    {
+        result = -1;
+    }
+    return result;
+}
+
 fz_buffer *mupdf_shim_stext_to_format(fz_context *ctx, fz_stext_page *text, int format, int id)
 {
     fz_buffer *buf = NULL;

@@ -4,8 +4,10 @@
 # 1) Open one tiny sample per format with zig-out/bin/pdf-info.
 # 2) README.md must have a "Supported formats" table row per format whose
 #    yes/no marker matches (1).
-# 3) No doc comment / README text may claim a compiled-out format
-#    (e.g. "PDF/XPS/EPUB", "XPS, EPUB, HTML").
+#
+# Run it on the default build. EPUB, HTML, TXT, FB2 and Office need the HTML
+# engine (-Dhtml, on by default; see docs/BUILD_OPTIONS.md): a build with
+# -Dhtml=false cannot open them and this check then reports a mismatch.
 set -u
 cd "$(dirname "$0")/../.."
 python3 scripts/repro/make_format_fixtures.py >/dev/null
@@ -22,7 +24,5 @@ for ext in pdf xps svg cbz png epub html txt fb2 docx; do
     status=ok; [ "$actual" != "$doc" ] && { status=MISMATCH; FAIL=1; }
     printf '%-7s opens=%-3s README=%-8s %s\n' "${NAME[$ext]}" "$actual" "$doc" "$status"
 done
-echo "-- overclaiming phrases in docs --"
-if grep -nE 'PDF/XPS/EPUB|XPS, EPUB|EPUB, HTML|\(XPS, EPUB' README.md src/*.zig examples/*.zig; then FAIL=1; else echo "(none)"; fi
 echo "RESULT: $([ $FAIL -eq 0 ] && echo PASS || echo FAIL)"
 exit $FAIL

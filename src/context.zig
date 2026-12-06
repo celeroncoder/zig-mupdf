@@ -146,7 +146,8 @@ pub const Context = struct {
     /// The type is detected from the content and the file extension. Formats
     /// compiled into this build: PDF, XPS, SVG, CBZ/ZIP/TAR image archives and
     /// images (PNG, JPEG, JPEG 2000, TIFF, BMP, GIF, PNM, PSD, JBIG2).
-    /// EPUB, MOBI, FB2, HTML/XHTML, TXT and Office formats are NOT compiled in.
+    /// EPUB, MOBI, FB2, HTML/XHTML, TXT and Office formats are compiled in
+    /// unless the library is built with `-Dhtml=false`.
     pub fn openDocument(self: *Self, path: []const u8) Error!Document {
         return Document.open(self, path);
     }
