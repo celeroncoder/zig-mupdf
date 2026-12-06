@@ -103,10 +103,38 @@ fz_document *mupdf_shim_open_document_with_stream(fz_context *ctx, const char *m
 fz_document *mupdf_shim_open_document_with_buffer(fz_context *ctx, const char *magic, const unsigned char *data, size_t len)
 {
     fz_document *doc = NULL;
+    fz_buffer *buf = NULL;
+    fz_var(buf);
     fz_try(ctx)
     {
-        fz_buffer *buf = fz_new_buffer_from_copied_data(ctx, data, len);
+        buf = fz_new_buffer_from_copied_data(ctx, data, len);
         doc = fz_open_document_with_buffer(ctx, magic, buf);
+    }
+    fz_always(ctx)
+    {
+        fz_drop_buffer(ctx, buf); /* doc keeps its own reference */
+    }
+    fz_catch(ctx)
+    {
+        doc = NULL;
+    }
+    return doc;
+}
+
+fz_document *mupdf_shim_open_document_with_shared_buffer(fz_context *ctx, const char *magic, const unsigned char *data, size_t len)
+{
+    fz_document *doc = NULL;
+    fz_buffer *buf = NULL;
+    fz_var(buf);
+    fz_try(ctx)
+    {
+        /* Wraps `data` without copying or taking ownership: the caller must
+         * keep it alive and unchanged until the document is dropped. */
+        buf = fz_new_buffer_from_shared_data(ctx, data, len);
+        doc = fz_open_document_with_buffer(ctx, magic, buf);
+    }
+    fz_always(ctx)
+    {
         fz_drop_buffer(ctx, buf); /* doc keeps its own reference */
     }
     fz_catch(ctx)

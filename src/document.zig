@@ -558,8 +558,40 @@ pub const Document = struct {
         };
     }
 
-    /// Open a document from memory.
+    /// Open a document from memory **without copying it**.
+    ///
+    /// LIFETIME: `data` is borrowed, not copied. It must stay valid and
+    /// unmodified until this `Document` and every `Page` (or other object)
+    /// loaded from it have been deinitialized. MuPDF reads objects lazily, so
+    /// freeing or reusing the buffer earlier is a use-after-free, not just at
+    /// open time but on any later call.
+    ///
+    /// The usual Zig pattern is already correct, because defers run in
+    /// reverse order:
+    ///
+    ///     const data = try readFileAlloc(...);
+    ///     defer allocator.free(data);   // runs last
+    ///     var doc = try Document.openFromMemory(&ctx, data, "application/pdf");
+    ///     defer doc.deinit();           // runs first
+    ///
+    /// If the buffer cannot outlive the document, use `openFromMemoryCopy`.
+    ///
+    /// (Earlier versions silently duplicated `data` on every open, which
+    /// cost about 1 ms for a 7 MB file and 22 ms for a 50 MB one.)
     pub fn openFromMemory(ctx: *Context, data: []const u8, magic: []const u8) Error!Self {
+        return openFromMemoryImpl(ctx, data, magic, false);
+    }
+
+    /// Open a document from memory, taking a private copy of `data`.
+    ///
+    /// The caller may free or reuse `data` as soon as this returns. Costs one
+    /// allocation and memcpy of the whole buffer; prefer `openFromMemory`
+    /// when the buffer outlives the document anyway.
+    pub fn openFromMemoryCopy(ctx: *Context, data: []const u8, magic: []const u8) Error!Self {
+        return openFromMemoryImpl(ctx, data, magic, true);
+    }
+
+    fn openFromMemoryImpl(ctx: *Context, data: []const u8, magic: []const u8, copy: bool) Error!Self {
         // Ensure magic is null-terminated
         var magic_buf: [256]u8 = undefined;
         if (magic.len >= magic_buf.len) {
@@ -568,8 +600,12 @@ pub const Document = struct {
         @memcpy(magic_buf[0..magic.len], magic);
         magic_buf[magic.len] = 0;
 
-        // Use fz_open_document_with_buffer — MuPDF manages the buffer lifetime
-        const doc = c.c.mupdf_shim_open_document_with_buffer(ctx.ptr, &magic_buf, data.ptr, data.len);
+        // Safe shims that handle fz_try/fz_catch. The document keeps a
+        // reference to the fz_buffer; only the copying variant owns the bytes.
+        const doc = if (copy)
+            c.c.mupdf_shim_open_document_with_buffer(ctx.ptr, &magic_buf, data.ptr, data.len)
+        else
+            c.c.mupdf_shim_open_document_with_shared_buffer(ctx.ptr, &magic_buf, data.ptr, data.len);
         if (doc == null) {
             return Error.OpenFailed;
         }
@@ -3445,6 +3481,67 @@ test "Image.getResolution returns DPI info" {
 
 const multipage_pdf_path = "tests/fixtures/multipage.pdf";
 
+test "Document.openFromMemory borrows the caller's buffer" {
+    var ctx = try Context.init();
+    defer ctx.deinit();
+
+    const allocator = std.testing.allocator;
+    const data = try std.fs.cwd().readFileAlloc(allocator, multipage_pdf_path, 10 * 1024 * 1024);
+    defer allocator.free(data);
+
+    var doc = try Document.openFromMemory(&ctx, data, "application/pdf");
+    defer doc.deinit();
+    try std.testing.expectEqual(@as(i32, 3), try doc.pageCount());
+
+    // Zero-copy: the document's stream reads straight out of `data`.
+    const stm = c.c.pdf_specifics(ctx.ptr, doc.ptr).?.*.file.?;
+    const rp = @intFromPtr(stm.*.rp);
+    try std.testing.expect(rp >= @intFromPtr(data.ptr) and rp <= @intFromPtr(data.ptr) + data.len);
+
+    var page = try doc.loadPage(2);
+    defer page.deinit();
+    var pixmap = try page.toPixmap(0.5, 0.0);
+    defer pixmap.deinit();
+    try std.testing.expect(pixmap.width() > 0);
+}
+
+test "Document.openFromMemoryCopy survives the caller freeing the buffer" {
+    var ctx = try Context.init();
+    defer ctx.deinit();
+
+    const allocator = std.testing.allocator;
+    const data = try std.fs.cwd().readFileAlloc(allocator, multipage_pdf_path, 10 * 1024 * 1024);
+
+    var doc = Document.openFromMemoryCopy(&ctx, data, "application/pdf") catch |err| {
+        allocator.free(data);
+        return err;
+    };
+    defer doc.deinit();
+
+    // Scribble over the buffer, then free it: the document must not notice.
+    @memset(data, 0xAA);
+    allocator.free(data);
+
+    try std.testing.expectEqual(@as(i32, 3), try doc.pageCount());
+    var page = try doc.loadPage(2);
+    defer page.deinit();
+    var pixmap = try page.toPixmap(0.5, 0.0);
+    defer pixmap.deinit();
+    try std.testing.expect(pixmap.width() > 0);
+}
+
+test "Document.openFromMemory rejects garbage and empty input in both modes" {
+    var ctx = try Context.init();
+    defer ctx.deinit();
+    c.c.fz_set_warning_callback(ctx.ptr, null, null);
+    c.c.fz_set_error_callback(ctx.ptr, null, null);
+
+    try std.testing.expectError(Error.OpenFailed, Document.openFromMemory(&ctx, "", "application/pdf"));
+    try std.testing.expectError(Error.OpenFailed, Document.openFromMemoryCopy(&ctx, "", "application/pdf"));
+    try std.testing.expectError(Error.OpenFailed, Document.openFromMemory(&ctx, "not a pdf", "application/pdf"));
+    try std.testing.expectError(Error.OpenFailed, Document.openFromMemoryCopy(&ctx, "not a pdf", "application/pdf"));
+}
+
 test "Document.deletePage removes a page" {
     var ctx = try Context.init();
     defer ctx.deinit();
@@ -3890,7 +3987,7 @@ test "pageCount returns error for impossible /Count instead of aborting" {
     try std.testing.expectError(Error.MupdfError, doc.deletePage(0));
 }
 
-test "Page.bounds returns error for /Parent cycle instead of aborting" {
+test "Page.bounds survives a /Parent cycle instead of aborting" {
     var ctx = try Context.init();
     defer ctx.deinit();
 
@@ -3901,9 +3998,19 @@ test "Page.bounds returns error for /Parent cycle instead of aborting" {
     var page = try doc.loadPage(0);
     defer page.deinit();
 
-    try std.testing.expectError(Error.MupdfError, page.bounds());
-    try std.testing.expectError(Error.MupdfError, page.width());
-    try std.testing.expectError(Error.MupdfError, page.height());
+    // The requirement is "no abort". MuPDF before the 1.28.0 release threw
+    // here (surfaced as Error.MupdfError); released 1.28.x stops at the cycle
+    // and falls back to the default US Letter MediaBox, as PyMuPDF does.
+    if (page.bounds()) |rect| {
+        try std.testing.expectApproxEqAbs(@as(f32, 612), rect.x1 - rect.x0, 0.01);
+        try std.testing.expectApproxEqAbs(@as(f32, 792), rect.y1 - rect.y0, 0.01);
+        try std.testing.expectApproxEqAbs(@as(f32, 612), try page.width(), 0.01);
+        try std.testing.expectApproxEqAbs(@as(f32, 792), try page.height(), 0.01);
+    } else |err| {
+        try std.testing.expectEqual(Error.MupdfError, err);
+        try std.testing.expectError(Error.MupdfError, page.width());
+        try std.testing.expectError(Error.MupdfError, page.height());
+    }
 }
 
 test "Pixmap.savePng returns WriteFailed for unwritable path instead of aborting" {

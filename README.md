@@ -198,7 +198,8 @@ See [benchmarks/BENCHMARK_REPORT.md](benchmarks/BENCHMARK_REPORT.md) for methodo
 
 ```zig
 Document.open(ctx, path)                    // Open from file
-Document.openFromMemory(ctx, data, magic)   // Open from memory
+Document.openFromMemory(ctx, data, magic)   // Open from memory, ZERO-COPY: `data` must outlive the document (see below)
+Document.openFromMemoryCopy(ctx, data, magic) // Open from a private copy; `data` may be freed right away
 doc.pageCount()                             // Number of pages (Error!i32: fails on broken page trees)
 doc.loadPage(n)                             // Load page by index
 doc.getMetadata(key, allocator)             // Single metadata value
@@ -214,6 +215,17 @@ doc.loadOutline() / doc.setToc(entries, allocator)  // Read / write bookmarks
 doc.isPdf()                                 // Document properties
 doc.needsPassword() / doc.authenticate(pw)  // Error!bool
 ```
+
+> **`openFromMemory` borrows your buffer.** It no longer copies `data` (that copy cost 1 ms on a 6.9 MB file and 22 ms on a 50 MB one). The slice must stay valid and unmodified until the `Document` **and every `Page` loaded from it** are deinitialized, because MuPDF reads objects lazily. The usual pattern is already safe, since defers run in reverse order:
+>
+> ```zig
+> const data = try std.fs.cwd().readFileAlloc(allocator, path, max);
+> defer allocator.free(data);            // runs last
+> var doc = try mupdf.Document.openFromMemory(&ctx, data, "application/pdf");
+> defer doc.deinit();                    // runs first
+> ```
+>
+> If the buffer cannot outlive the document (for example you return the `Document` from the function that owns the bytes), call `openFromMemoryCopy`, which keeps the old copying behaviour.
 
 ### Page Methods
 
@@ -251,6 +263,7 @@ zig build -Doptimize=ReleaseFast    # Release build
 zig build test                      # Run tests
 zig build fuzz -- 3000 1            # Mutation fuzz loop (iterations, seed[, corpus dir])
 zig build bench-engine -Doptimize=ReleaseFast -- examples/example.pdf 30   # In-process engine timings
+zig build bench-open-render -Doptimize=ReleaseFast -- examples/example.pdf 20 0 2   # Per-phase open/load/render timings (no PNG)
 ```
 
 Build options:
