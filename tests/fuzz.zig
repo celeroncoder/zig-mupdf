@@ -89,6 +89,7 @@ fn exercise(ctx: *mupdf.Context, data: []const u8, alloc: std.mem.Allocator) voi
         _ = page.rotation();
 
         if (page.getText(alloc)) |text| alloc.free(text) else |_| {}
+        if (page.getTextAs(.text_pymupdf, alloc, mupdf.TextOptions.pymupdf)) |text| alloc.free(text) else |_| {}
 
         const area = @abs(b.width() * b.height());
         const scale: f32 = 0.25;

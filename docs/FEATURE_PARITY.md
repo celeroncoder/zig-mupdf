@@ -26,7 +26,7 @@ Status meanings:
 | Page tree editing | 9 | 1 | 1 |
 | Page geometry | 4 | 1 | 4 |
 | Rendering and pixmaps | 14 | 2 | 8 |
-| Text extraction and search | 13 | 4 | 7 |
+| Text extraction and search | 15 | 3 | 7 |
 | Images | 3 | 1 | 5 |
 | Links | 1 | 1 | 4 |
 | Annotations | 8 | 3 | 7 |
@@ -36,7 +36,7 @@ Status meanings:
 | Vector graphics and tables | 0 | 0 | 4 |
 | Geometry helpers | 3 | 2 | 2 |
 | Other | 2 | 1 | 6 |
-| **Total** | **87** | **22** | **79** |
+| **Total** | **89** | **21** | **79** |
 
 Reading and transforming existing PDFs (extract, render, search, merge,
 split, encrypt, redact, annotate, fill forms, bookmarks) is covered.
@@ -192,7 +192,7 @@ Ranked by how often they stop a migration:
 
 | PyMuPDF | zig-mupdf | Status | Notes |
 |---|---|---|---|
-| `page.get_text()` / `get_text("text")` | `page.getText(allocator)` | PARTIAL | Same text, different line breaks inside a paragraph: MuPDF joins the lines of a block with a space and ends each block with `\n`, PyMuPDF ends every line with `\n`. The `getBlocks` texts joined together are identical to PyMuPDF's output. |
+| `page.get_text()` / `get_text("text")` | `page.getTextAs(.text_pymupdf, allocator, TextOptions.pymupdf)` | SUPPORTED | The same bytes as PyMuPDF's string encoded as UTF-8, see [Plain text parity with PyMuPDF](#plain-text-parity-with-pymupdf) for how this is checked and the two known differences. `page.getText(allocator)` is MuPDF's own layout instead: the lines of a block joined with a space, and one `\n` per block. |
 | `page.get_text("words")` | `page.getWords(allocator, options)` | SUPPORTED | Same boxes and block/line/word numbers as PyMuPDF on the test fixtures. |
 | `page.get_text("blocks")` | `page.getBlocks(allocator, options)` | SUPPORTED | Image blocks need `.preserve_images = true`. |
 | `page.get_text("dict")` | `page.extractText` then `blocks()` / `lines()` / `spans()` | SUPPORTED | Typed iteration instead of a dict. |
@@ -202,20 +202,86 @@ Ranked by how often they stop a migration:
 | `page.get_text("xhtml")`, `"xml"` | `page.getTextAs(.xhtml / .xml, ...)` | SUPPORTED | |
 | `get_text(clip=rect)` | `TextOptions.clip` | SUPPORTED | |
 | `page.get_textbox(rect)` | `page.getTextbox(rect, allocator)` | SUPPORTED | |
-| `get_text(flags=TEXT_PRESERVE_LIGATURES / WHITESPACE / IMAGES / INHIBIT_SPACES / DEHYPHENATE / PRESERVE_SPANS / MEDIABOX_CLIP / ACCURATE_BBOXES / IGNORE_ACTUALTEXT)` | fields of `TextOptions` | SUPPORTED | `TextOptions.pymupdf` reproduces PyMuPDF's defaults. |
+| `get_text(flags=TEXT_PRESERVE_LIGATURES / WHITESPACE / IMAGES / INHIBIT_SPACES / DEHYPHENATE / PRESERVE_SPANS / MEDIABOX_CLIP / CID_FOR_UNKNOWN_UNICODE / ACCURATE_BBOXES / IGNORE_ACTUALTEXT)` | fields of `TextOptions` | SUPPORTED | `TextOptions.pymupdf` reproduces PyMuPDF's defaults (`TEXTFLAGS_TEXT`: ligatures and whitespace preserved, clipped to the page, character codes for unmapped characters, no dehyphenation). |
+| Rotated pages extracted in unrotated coordinates (PyMuPDF sets `/Rotate` to 0 while it builds a text page) | `TextOptions.ignore_rotation` | SUPPORTED | Set by `TextOptions.pymupdf`. Unlike PyMuPDF, the document is not modified. |
 | Text of form fields and annotations included | `TextOptions.annots` | SUPPORTED | Off by default here, always on in PyMuPDF. |
 | `get_text(sort=True)` | - | MISSING | Sort the words or blocks yourself by `bbox`. |
 | `get_text(delimiters=, tolerance=)` for words | - | MISSING | |
 | span `font`, `size`, `color`, `flags` (bold, italic, serif, mono, superscript), `origin`, `bbox`, `ascender`, `descender` | `Span` fields, `Font` | SUPPORTED | Ascender/descender are in the JSON output only. |
-| `page.get_textpage()`, `TextPage.extract*` | `page.extractText(options)`, `TextPage.getText`, `getWords`, `getBlocks`, `exportAs`, `getTextbox` | SUPPORTED | Reuse one `TextPage` for several outputs, as with PyMuPDF. |
+| `page.get_textpage()`, `TextPage.extract*` | `page.extractText(options)`, `TextPage.getText`, `getWords`, `getBlocks`, `exportAs`, `getTextbox` | SUPPORTED | Reuse one `TextPage` for several outputs, as with PyMuPDF. `TextPage.extractText()` is `exportAs(.text_pymupdf, ...)`. |
 | `page.search_for(needle)` | `page.search(needle, allocator)` | PARTIAL | Returns quads (`hit.quad.toRect()` for rectangles); at most 512 hits per page; no `clip=` or `quads=` switch. |
 | `doc.search_page_for(pno, needle)` | `loadPage` + `search` | SUPPORTED | |
-| `doc.get_page_text(pno)` | `loadPage` + `getText` | SUPPORTED | |
+| `doc.get_page_text(pno)` | `loadPage` + `getTextAs(.text_pymupdf, ...)` | SUPPORTED | |
 | `page.get_text_selection`, `extractSelection` | - | MISSING | |
 | `page.get_texttrace()`, `get_bboxlog()` | - | MISSING | |
 | `page.get_textpage_ocr()` | - | MISSING | No OCR. |
 | `page.get_fonts()` | - | MISSING | |
 | `pymupdf4llm.to_markdown`, `page.get_text("markdown")`-style layout output | - | MISSING | Build it from blocks and spans. |
+
+#### Plain text parity with PyMuPDF
+
+`page.getTextAs(.text_pymupdf, allocator, TextOptions.pymupdf)` is meant to
+return exactly `page.get_text("text").encode("utf-8")`. It follows PyMuPDF's
+`TextPage.extractText()` and `Page.get_textpage()`:
+
+- every line ends with `\n`; nothing else separates blocks, so there are no
+  blank lines between paragraphs; a page without text gives an empty string;
+- a line is not ended a second time if its last character already is `\n`,
+  nor if its last character is U+0000;
+- ligatures (`ﬁ`) and whitespace characters are kept as they are in the file
+  and hyphenated words are not joined, unless the matching `TextOptions`
+  field is changed. With `dehyphenate` the hyphen is dropped and the line
+  runs on into the next one, as in PyMuPDF;
+- text outside the visible page is dropped, the text of annotations and form
+  fields is included, and a rotated page is read as if it were not rotated;
+- a character without a Unicode mapping is output as its character code,
+  and a lone surrogate or a value beyond U+10FFFF as U+FFFD.
+
+`scripts/text_parity.py check` compares the two page by page, with the
+default flags, with `TEXT_DEHYPHENATE`, and with `TEXT_PRESERVE_LIGATURES`
+and `TEXT_PRESERVE_WHITESPACE` turned off. With PyMuPDF 2.2 every page is
+byte-identical in all three settings on:
+
+- `tests/fixtures/*.pdf` and `examples/example.pdf` (89 pages);
+- the generated corpus in `tests/fixtures/pymupdf_text` (65 pages:
+  multi-column text, wrapped and justified paragraphs, hyphenation,
+  ligatures, odd whitespace and spacing, rotated pages and rotated text,
+  empty pages, Cyrillic, Greek, Hebrew, Arabic, CJK, Hangul, Devanagari, Thai
+  and non-BMP characters, vertical writing, annotations and form fields, text
+  on the page edges, unmapped and unusual characters), which
+  `zig build test` checks against PyMuPDF's stored output. Two more
+  one-page documents there show the known differences below;
+- the 165 PDFs of PyMuPDF's own test suite (1441 pages), except one page
+  that falls under the second known difference below.
+
+Known differences, each pinned by a test in `src/pymupdf_text_test.zig`.
+Both come from how the bundled MuPDF is built, not from the text mode, and
+affect `getText` and the other text calls in the same way:
+
+1. **CJK text in fonts that are not embedded.** PyMuPDF bundles a CJK
+   fallback font (Droid Sans Fallback); this build has none (`TOFU_CJK`).
+   A CJK font that is neither embedded nor replaceable fails to load, MuPDF
+   substitutes a Latin font, and the two-byte character codes come out as
+   single bytes: the text of such a font is wrong, not just differently
+   laid out. CJK text in embedded fonts is identical.
+   (`tests/fixtures/pymupdf_text/cjk_not_embedded.pdf`)
+2. **Form fields and free-text annotations that have no appearance stream
+   and need rich text layout** (a `/RV` rich value, a `/DS` default style,
+   or text outside the base-14 encodings). MuPDF builds the missing
+   appearance with its HTML engine, which is compiled out here
+   (`FZ_ENABLE_HTML=0`), so the plain value is drawn instead or nothing at
+   all. Fields and annotations that carry an appearance stream, which is the
+   normal case, are identical.
+   (`tests/fixtures/pymupdf_text/rich_text_no_appearance.pdf`)
+
+Not text differences, but worth knowing:
+
+- PyMuPDF refuses to open a PDF whose page count is invalid; zig-mupdf opens
+  it with zero pages. Neither returns any text.
+- The comparison ran on x86-64 Linux against the PyMuPDF wheel. Both sides
+  use the same MuPDF version, but they are compiled differently (this build
+  targets the host CPU and may fuse multiply-adds), so coordinates can differ
+  in the last bit. No page in the comparison was affected by this.
 
 ### Images
 

@@ -19,8 +19,10 @@ fontTools installed):
 
 `golden` regenerates the corpus in tests/fixtures/pymupdf_text together with
 the PyMuPDF output (`<name>.json`) that `zig build test` compares against.
-The corpus needs the DejaVu fonts; pages for scripts whose font is not
-installed are left out with a note (see FONT_CANDIDATES).
+The corpus needs the DejaVu fonts, and Noto Sans Devanagari and Noto Sans
+Thai for two lines of the non-Latin page. Fonts are looked up in the system
+font directories and in the directory named by TEXT_PARITY_FONTS; text whose
+font is missing is left out with a note.
 """
 import argparse
 import json
@@ -28,7 +30,6 @@ import os
 import subprocess
 import sys
 import tempfile
-import zlib
 
 import pymupdf
 
@@ -45,18 +46,13 @@ VARIANTS = {
     "plain": T & ~(pymupdf.TEXT_PRESERVE_LIGATURES | pymupdf.TEXT_PRESERVE_WHITESPACE),
 }
 
-FONT_CANDIDATES = {
-    "sans": ["/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"],
-    "serif": ["/usr/share/fonts/truetype/dejavu/DejaVuSerif.ttf"],
-    "devanagari": [
-        "/usr/share/fonts/truetype/noto/NotoSansDevanagari-Regular.ttf",
-        "/tmp/fonts/NotoSansDevanagari-Regular.ttf",
-    ],
-    "thai": [
-        "/usr/share/fonts/truetype/noto/NotoSansThai-Regular.ttf",
-        "/tmp/fonts/NotoSansThai-Regular.ttf",
-    ],
+FONT_FILES = {
+    "sans": "DejaVuSans.ttf",
+    "serif": "DejaVuSerif.ttf",
+    "devanagari": "NotoSansDevanagari-Regular.ttf",
+    "thai": "NotoSansThai-Regular.ttf",
 }
+FONT_DIRS = [os.environ.get("TEXT_PARITY_FONTS", ""), "/usr/share/fonts", "/usr/local/share/fonts", os.path.expanduser("~/.fonts"), "/Library/Fonts"]
 
 LOREM = (
     "Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod "
@@ -75,9 +71,12 @@ PANGRAMS = (
 
 
 def font_path(key):
-    for path in FONT_CANDIDATES[key]:
-        if os.path.exists(path):
-            return path
+    for top in FONT_DIRS:
+        if not top:
+            continue
+        for folder, _, files in os.walk(top):
+            if FONT_FILES[key] in files:
+                return os.path.join(folder, FONT_FILES[key])
     return None
 
 
@@ -100,7 +99,8 @@ def subset(font, text, metrics=None):
     options.notdef_outline = True
     options.name_IDs = [1, 2, 4, 6]
     options.drop_tables += ["GSUB", "GPOS", "GDEF", "kern", "DSIG", "meta", "FFTM"]
-    tt = TTFont(io.BytesIO(font) if isinstance(font, bytes) else font, fontNumber=0)
+    # recalcTimestamp=False keeps the output reproducible.
+    tt = TTFont(io.BytesIO(font) if isinstance(font, bytes) else font, fontNumber=0, recalcTimestamp=False)
     sub = ft_subset.Subsetter(options)
     sub.populate(text=text + " ")
     sub.subset(tt)
@@ -746,7 +746,9 @@ def gen_long_document():
         for i in range(14)
     )
     story = pymupdf.Story(html)
-    buf = __import__("io").BytesIO()
+    import io
+
+    buf = io.BytesIO()
     writer = pymupdf.DocumentWriter(buf)
     mediabox = pymupdf.paper_rect("a5")
     where = mediabox + (36, 36, -36, -36)

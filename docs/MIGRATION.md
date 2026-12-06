@@ -83,28 +83,65 @@ defer from_memory.deinit();
 ### Plain text
 
 ```python
-text = page.get_text()
+text = page.get_text()  # same as page.get_text("text")
 ```
 
 ```zig
-const text = try page.getText(allocator);
+const text = try page.getTextAs(.text_pymupdf, allocator, mupdf.TextOptions.pymupdf);
 defer allocator.free(text);
 ```
 
-PyMuPDF's `get_text()` also clips to the visible page and includes the text
-of form fields and annotations. Pass `mupdf.TextOptions.pymupdf` to the calls
-that take options to get the same behaviour:
+This returns the bytes of PyMuPDF's string encoded as UTF-8: every line ends
+with `\n`, nothing else separates blocks, and a page without text gives an
+empty string. The two halves each do one part of the job:
 
-```zig
-const same_as_pymupdf = try page.getTextAs(.text, allocator, mupdf.TextOptions.pymupdf);
-defer allocator.free(same_as_pymupdf);
+- `.text_pymupdf` lays the text out as PyMuPDF's `TextPage.extractText()`;
+- `TextOptions.pymupdf` extracts it the way PyMuPDF's `get_text()` does by
+  default: clipped to the visible page, including the text of form fields and
+  annotations, with character codes for characters that have no Unicode
+  mapping, and with a rotated page read as if it were not rotated. Pass it
+  to `getWords`, `getBlocks` and the other calls that take options as well.
+
+Other flags map to fields of `TextOptions`:
+
+```python
+text = page.get_text("text", flags=pymupdf.TEXTFLAGS_TEXT | pymupdf.TEXT_DEHYPHENATE)
 ```
 
-One difference remains for paragraphs that wrap: `getText` joins the lines of
-a block with a space and ends each block with `\n`, while PyMuPDF ends every
-line with `\n`. If you depend on PyMuPDF's line breaks, concatenate the
-`text` of the blocks from `page.getBlocks` (see below), which is identical to
-`page.get_text()`.
+```zig
+var options = mupdf.TextOptions.pymupdf;
+options.dehyphenate = true;
+const joined = try page.getTextAs(.text_pymupdf, allocator, options);
+defer allocator.free(joined);
+```
+
+To get several outputs from one extraction, as with PyMuPDF's `textpage=`
+argument, build the text page once:
+
+```zig
+var text_page = try page.extractText(mupdf.TextOptions.pymupdf);
+defer text_page.deinit();
+const plain = try text_page.exportAs(.text_pymupdf, allocator); // TextPage.extractText()
+defer allocator.free(plain);
+var words = try text_page.getWords(allocator); // TextPage.extractWORDS()
+defer words.deinit();
+```
+
+The output is compared with PyMuPDF page by page by
+`scripts/text_parity.py`; the feature parity matrix
+[lists what was compared](FEATURE_PARITY.md#plain-text-parity-with-pymupdf)
+and the two cases that differ (CJK fonts that are not embedded, and fields
+without an appearance stream that need rich text layout).
+
+`page.getText(allocator)` is a different, shorter layout: MuPDF's own
+flattening, which joins the lines of a block with a space and writes one
+`\n` per block, from the page contents only (no annotations, no clipping).
+Use it when you want paragraphs rather than PyMuPDF's lines:
+
+```zig
+const paragraphs = try page.getText(allocator);
+defer allocator.free(paragraphs);
+```
 
 ### Words
 

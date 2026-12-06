@@ -9,7 +9,7 @@ High-performance PDF processing library for Zig, wrapping the [MuPDF](https://mu
 - **PDF editing** -- merge and split (`insertPdf`), blank pages, copy/move/delete/rotate pages, write bookmarks
 - **Security** -- save with AES/RC4 encryption, passwords and permissions; true redaction
 - **Annotations & forms** -- create and edit annotations, read and fill form fields
-- **Text extraction** -- plain text, words, blocks, spans (font, size, colour), JSON/HTML/XML, clip rectangles
+- **Text extraction** -- plain text (MuPDF's layout, or byte-identical to PyMuPDF's `get_text()`), words, blocks, spans (font, size, colour), JSON/HTML/XML, clip rectangles
 - **Search** -- find text on pages with hit rectangles
 - **Image extraction** -- enumerate and extract embedded images
 - **Transformations** -- full `Matrix` API (scale, rotate, translate, concat)
@@ -24,7 +24,7 @@ High-performance PDF processing library for Zig, wrapping the [MuPDF](https://mu
 ```bash
 git clone --recurse-submodules https://github.com/celeroncoder/zig-mupdf.git
 cd zig-mupdf
-zig build test          # Run 167 tests
+zig build test          # Run 177 tests
 zig build run -- examples/example.pdf   # Run pdf-info example
 ```
 
@@ -49,7 +49,7 @@ Unsupported formats fail in `Document.open` / `openFromMemory` with `error.OpenF
 
 Other trimmed features:
 
-- **Fonts:** only the 14 standard PDF fonts (URW Base14 clones) are built in. The Noto fallback fonts and the CJK fonts are compiled out (`-DTOFU -DTOFU_CJK`). PDFs that *embed* their fonts (the common case) render and extract correctly in any script. Text drawn with a **non-embedded** CJK, Arabic, Devanagari or other non-Latin font has no fallback font, so it renders as blank/missing glyphs. Text extraction still returns the Unicode if the PDF maps it.
+- **Fonts:** only the 14 standard PDF fonts (URW Base14 clones) are built in. The Noto fallback fonts and the CJK fonts are compiled out (`-DTOFU -DTOFU_CJK`). PDFs that *embed* their fonts (the common case) render and extract correctly in any script. Text drawn with a **non-embedded** CJK, Arabic, Devanagari or other non-Latin font has no fallback font, so it renders as blank/missing glyphs. Text extraction still returns the Unicode if the font carries a `ToUnicode` map or a standard encoding. The exception is a non-embedded CJK font that relies on a predefined CMap (`UniGB-UTF16-H`, `90ms-RKSJ-H`, ...): without a CJK font to stand in, MuPDF cannot load it and its text is extracted as wrong characters (see "Known differences" in [docs/FEATURE_PARITY.md](docs/FEATURE_PARITY.md#plain-text-parity-with-pymupdf)).
 - **HarfBuzz text shaping:** not compiled. It is only needed for laying out reflowable formats (HTML/EPUB) and some annotation/form appearance generation, not for rendering existing PDF content.
 - **OCR** (Tesseract/Leptonica) and **JavaScript** (MuJS, PDF form scripts) are compiled out (`FZ_ENABLE_OCR=0`, `FZ_ENABLE_JS=0`).
 
@@ -288,10 +288,11 @@ page.toPixmap(scale, rotation)                   // Render to pixmap
 page.toPixmapWithMatrix(matrix)                  // Render with matrix
 page.render(options)                             // Render with dpi, colorspace, alpha, clip, annots
 page.setRotation(degrees)                        // Rotate the page
-page.getText(allocator)                          // Plain text
+page.getText(allocator)                          // Plain text, MuPDF layout (one line per block)
 page.getWords(allocator, options)                // Words with boxes
 page.getBlocks(allocator, options)               // Paragraph blocks with boxes
-page.getTextAs(format, allocator, options)       // html / xhtml / xml / json / rawjson
+page.getTextAs(format, allocator, options)       // text_pymupdf / html / xhtml / xml / json / rawjson
+page.getTextAs(.text_pymupdf, allocator, mupdf.TextOptions.pymupdf) // Byte-identical to PyMuPDF's page.get_text()
 page.getTextbox(rect, allocator)                 // Text inside a rectangle
 page.extractText(options)                        // Structured TextPage (blocks/lines/spans/chars)
 page.createAnnotation(type) / getAnnotations()   // Annotations
@@ -328,6 +329,7 @@ zig build fuzz -- 3000 1            # Mutation fuzz loop (iterations, seed[, cor
 zig build bench-engine -Doptimize=ReleaseFast -- examples/example.pdf 30   # In-process engine timings
 zig build bench-open-render -Doptimize=ReleaseFast -- examples/example.pdf 20 0 2   # Per-phase open/load/render timings (no PNG)
 zig build bench-batch -Doptimize=ReleaseFast -- text examples/example.pdf 2 10   # All-pages text with 2 threads (0 = sequential)
+python scripts/text_parity.py check   # Diff plain text against PyMuPDF page by page (needs pymupdf, fonttools, a ReleaseFast build)
 ```
 
 Build options:
@@ -353,6 +355,7 @@ src/
   mupdf_shim.h/c    C shim for bitfields and safe error handling
   mupdf_shim_parity.h/c  C shim for the PyMuPDF-parity features
   parity_test.zig   Tests for those features (expected values from PyMuPDF)
+  pymupdf_text_test.zig  Plain text compared with PyMuPDF's stored output
 docs/
   FEATURE_PARITY.md  What PyMuPDF offers vs what is here
   MIGRATION.md       PyMuPDF -> zig-mupdf recipes (snippets compiled by the tests)
@@ -363,6 +366,8 @@ examples/
 tests/
   fuzz.zig          Mutation fuzz loop (zig build fuzz)
   fixtures/         Test PDFs, crafted malformed PDFs, one sample per format
+  fixtures/pymupdf_text/  Generated corpus with PyMuPDF's get_text("text") output
+scripts/text_parity.py    Generates that corpus and diffs zig-mupdf against PyMuPDF
 scripts/repro/      Reproduction scripts for VERIFICATION.md
 benchmarks/
   python_server.py  PyMuPDF comparison server
