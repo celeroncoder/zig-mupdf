@@ -32,6 +32,7 @@ async def root():
             "  POST /text                Extract text\n"
             "  POST /search              Search text\n"
             "  POST /render              Render PNG\n"
+            "  POST /text-all            Text of every page (in-process loop)\n"
         ),
         media_type="text/plain",
     )
@@ -150,3 +151,14 @@ async def render(
     doc.close()
 
     return Response(content=png_data, media_type="image/png")
+
+
+@app.post("/text-all")
+async def text_all(file: UploadFile = File(...)):
+    """Every page's text in one request: a plain loop, as PyMuPDF has no
+    in-process parallelism (the GIL). Throughput comes from uvicorn workers."""
+    data = await file.read()
+    doc = fitz.open(stream=data, filetype="pdf")
+    pages = [{"page": i, "text": pg.get_text("text")} for i, pg in enumerate(doc)]
+    doc.close()
+    return {"page_count": len(pages), "pages": pages}
