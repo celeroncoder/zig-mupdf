@@ -1025,4 +1025,32 @@ pub fn build(b: *std.Build) void {
 
     const batch_bench_step = b.step("bench-batch", "Run the whole-document batch benchmark (args: op pdf threads iterations)");
     batch_bench_step.dependOn(&run_batch_bench.step);
+
+    // ============================================
+    // Shared before/after benchmark (compiles against older commits too)
+    // ============================================
+    const ba_bench_module = b.createModule(.{
+        .root_source_file = b.path("benchmarks/before_after_bench.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+
+    ba_bench_module.addImport("mupdf", mupdf_module);
+
+    const ba_bench_exe = b.addExecutable(.{
+        .name = "mupdf-before-after-bench",
+        .root_module = ba_bench_module,
+    });
+
+    b.installArtifact(ba_bench_exe);
+
+    const run_ba_bench = b.addRunArtifact(ba_bench_exe);
+    run_ba_bench.step.dependOn(b.getInstallStep());
+
+    if (b.args) |args| {
+        run_ba_bench.addArgs(args);
+    }
+
+    const ba_bench_step = b.step("bench-before-after", "Run the shared before/after benchmark (args: op pdf [--iters N ...])");
+    ba_bench_step.dependOn(&run_ba_bench.step);
 }
