@@ -235,19 +235,33 @@ const Snippet14 = struct {
         const images = try page.getImages(allocator);
         defer allocator.free(images);
         for (images) |info| {
-            var image = try page.loadImage(info.xref);
-            defer image.deinit();
-            var image_pix = try image.toPixmap();
-            defer image_pix.deinit();
+            var img = try doc.extractImage(allocator, info.xref);
+            defer img.deinit(allocator);
 
             var name_buf: [64]u8 = undefined;
-            const name = try std.fmt.bufPrint(&name_buf, "img-{d}.png", .{info.xref});
-            try image_pix.savePng(name);
+            const name = try std.fmt.bufPrint(&name_buf, "img-{d}.{s}", .{ info.xref, img.ext });
+            try std.fs.cwd().writeFile(.{ .sub_path = name, .data = img.image });
         }
     }
 };
 
 const Snippet15 = struct {
+    var ctx: mupdf.Context = undefined;
+    var doc: mupdf.Document = undefined;
+    var page: mupdf.Page = undefined;
+    var allocator: std.mem.Allocator = undefined;
+
+    fn run() !void {
+        const xref = 12; // from getImages
+        var image = try page.loadImage(xref);
+        defer image.deinit();
+        var image_pix = try image.toPixmap();
+        defer image_pix.deinit();
+        try image_pix.savePng("img.png");
+    }
+};
+
+const Snippet16 = struct {
     var ctx: mupdf.Context = undefined;
     var doc: mupdf.Document = undefined;
     var page: mupdf.Page = undefined;
@@ -268,7 +282,7 @@ const Snippet15 = struct {
     }
 };
 
-const Snippet16 = struct {
+const Snippet17 = struct {
     var ctx: mupdf.Context = undefined;
     var doc: mupdf.Document = undefined;
     var page: mupdf.Page = undefined;
@@ -289,7 +303,7 @@ const Snippet16 = struct {
     }
 };
 
-const Snippet17 = struct {
+const Snippet18 = struct {
     var ctx: mupdf.Context = undefined;
     var doc: mupdf.Document = undefined;
     var page: mupdf.Page = undefined;
@@ -313,7 +327,7 @@ const Snippet17 = struct {
     }
 };
 
-const Snippet18 = struct {
+const Snippet19 = struct {
     var ctx: mupdf.Context = undefined;
     var doc: mupdf.Document = undefined;
     var page: mupdf.Page = undefined;
@@ -339,7 +353,7 @@ const Snippet18 = struct {
     }
 };
 
-const Snippet19 = struct {
+const Snippet20 = struct {
     var ctx: mupdf.Context = undefined;
     var doc: mupdf.Document = undefined;
     var page: mupdf.Page = undefined;
@@ -365,7 +379,7 @@ const Snippet19 = struct {
     }
 };
 
-const Snippet20 = struct {
+const Snippet21 = struct {
     var ctx: mupdf.Context = undefined;
     var doc: mupdf.Document = undefined;
     var page: mupdf.Page = undefined;
@@ -384,7 +398,7 @@ const Snippet20 = struct {
     }
 };
 
-const Snippet21 = struct {
+const Snippet22 = struct {
     var ctx: mupdf.Context = undefined;
     var doc: mupdf.Document = undefined;
     var page: mupdf.Page = undefined;
@@ -411,7 +425,7 @@ const Snippet21 = struct {
     }
 };
 
-const Snippet22 = struct {
+const Snippet23 = struct {
     var ctx: mupdf.Context = undefined;
     var doc: mupdf.Document = undefined;
     var page: mupdf.Page = undefined;
@@ -425,6 +439,19 @@ const Snippet22 = struct {
         defer worker_ctx.deinit();
         var worker_doc = try mupdf.Document.open(&worker_ctx, "in.pdf");
         defer worker_doc.deinit();
+    }
+};
+
+const Snippet24 = struct {
+    var ctx: mupdf.Context = undefined;
+    var doc: mupdf.Document = undefined;
+    var page: mupdf.Page = undefined;
+    var allocator: std.mem.Allocator = undefined;
+
+    fn run() !void {
+        const has_vectors = try page.hasDrawings();
+        const n_paths = try page.countDrawings();
+        std.debug.print("vectors: {}, paths: {d}\n", .{ has_vectors, n_paths });
     }
 };
 
@@ -451,4 +478,6 @@ test "migration guide snippets compile" {
     _ = &Snippet20.run;
     _ = &Snippet21.run;
     _ = &Snippet22.run;
+    _ = &Snippet23.run;
+    _ = &Snippet24.run;
 }

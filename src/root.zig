@@ -83,6 +83,7 @@ pub const SearchHit = @import("document.zig").SearchHit;
 pub const BlockType = @import("document.zig").BlockType;
 pub const ImageInfo = @import("document.zig").ImageInfo;
 pub const Image = @import("document.zig").Image;
+pub const ExtractedImage = @import("document.zig").ExtractedImage;
 pub const Annotation = @import("document.zig").Annotation;
 pub const AnnotationType = @import("document.zig").AnnotationType;
 pub const AnnotationIterator = @import("document.zig").AnnotationIterator;
@@ -141,6 +142,8 @@ test {
     _ = @import("text_modes.zig");
     _ = @import("parity_test.zig");
     _ = @import("pymupdf_text_test.zig");
+    _ = @import("drawings_test.zig");
+    _ = @import("images_test.zig");
     _ = @import("migration_guide_test.zig");
     _ = @import("batch.zig");
 }

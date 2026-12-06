@@ -1,0 +1,15 @@
+{
+ "_comment": "Manual corrections to scripts/parity_counts_at.py for 938da453, checked against that commit's src/document.zig. Keys are the start of the PyMuPDF cell.",
+ "`doc.save(encryption=": "MISSING",
+ "`get_pixmap(matrix=)`": "SUPPORTED",
+ "`get_pixmap(colorspace=": "MISSING",
+ "`get_pixmap(alpha=True)`": "MISSING",
+ "`pix.tobytes(\"jpeg\"": "MISSING",
+ "`pix.tobytes(\"pnm\")`": "MISSING",
+ "`Pixmap(colorspace, pix)`": "MISSING",
+ "`pix.set_dpi()`": "MISSING",
+ "`get_text(clip=rect)`": "MISSING",
+ "`apply_redactions(images=": "MISSING",
+ "`widget.field_value = ...": "MISSING",
+ "`widget.choice_values`": "MISSING"
+}

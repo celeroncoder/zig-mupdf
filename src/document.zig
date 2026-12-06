@@ -28,6 +28,10 @@ const c = @import("c.zig");
 const Error = @import("error.zig").Error;
 const Context = @import("context.zig").Context;
 const text_modes = @import("text_modes.zig");
+const image_api = @import("images.zig");
+
+/// An image file extracted from a PDF (see images.zig).
+pub const ExtractedImage = image_api.ExtractedImage;
 
 /// Standard metadata keys for PDF documents.
 pub const MetadataKey = enum {
@@ -882,6 +886,18 @@ pub const Document = struct {
         return c.c.pdf_specifics(self.ctx.ptr, self.ptr);
     }
 
+    /// Extract the image stored at `xref` (PyMuPDF `doc.extract_image(xref)`).
+    ///
+    /// Returns the stored stream unchanged when it is a standalone image file
+    /// (JPEG, JPX, ...) and otherwise re-encodes it the way PyMuPDF does
+    /// (PNG; CMYK JPEG becomes an inverted-CMYK JPEG at quality 95), so the
+    /// bytes match PyMuPDF's. `InvalidArgument` if `xref` is out of range or
+    /// not an image. Free the result with `deinit(allocator)`. Authenticate
+    /// encrypted documents first.
+    pub fn extractImage(self: *Self, allocator: std.mem.Allocator, xref: i32) Error!ExtractedImage {
+        return image_api.extractImage(self, allocator, xref);
+    }
+
     /// Load the document outline (Table of Contents).
     ///
     /// Returns null if the document has no outline.
@@ -1145,6 +1161,36 @@ pub const Page = struct {
         return b.y1 - b.y0;
     }
 
+    /// Whether the page draws any vector graphics: PyMuPDF
+    /// `bool(page.get_drawings())`.
+    ///
+    /// True if the page contents, annotations or form widgets fill or stroke
+    /// at least one path with a segment in it. As in PyMuPDF, clip paths, text
+    /// (Type 3 glyphs included), images and shadings do not count, while
+    /// invisible (alpha 0, white), zero-size, off-page and clipped-away paths
+    /// do. Paths in form XObjects, tiling patterns and soft masks count.
+    ///
+    /// Cheap: allocates nothing per path and stops interpreting the page at the
+    /// first path. Fails only if MuPDF throws before a path is found.
+    pub fn hasDrawings(self: *Self) Error!bool {
+        const rc = c.c.mupdf_shim_page_has_drawings(self.doc.ctx.ptr, self.ptr);
+        if (rc < 0) return Error.MupdfError;
+        return rc != 0;
+    }
+
+    /// Number of vector paths on the page: PyMuPDF
+    /// `len(page.get_drawings())`.
+    ///
+    /// Counts what `hasDrawings` looks for. A stroke that repeats the
+    /// preceding fill's path (e.g. the PDF `B` operator) is one drawing, as
+    /// in PyMuPDF. Interprets the whole page; use `hasDrawings` when a yes/no
+    /// answer is enough.
+    pub fn countDrawings(self: *Self) Error!usize {
+        const n = c.c.mupdf_shim_page_count_drawings(self.doc.ctx.ptr, self.ptr);
+        if (n < 0) return Error.MupdfError;
+        return @intCast(n);
+    }
+
     /// Get the page rotation in degrees (0, 90, 180, 270).
     ///
     /// Returns 0 for non-PDF pages.
@@ -1336,48 +1382,15 @@ pub const Page = struct {
         return .{ .ptr = annot.?, .ctx_ptr = self.doc.ctx.ptr, .page_ptr = pdf_page.? };
     }
 
-    /// List all embedded images on this page.
+    /// List every image the page uses (PyMuPDF `page.get_images(full=True)`):
+    /// images in the page's `/XObject` resources and, recursively, in those of
+    /// its Form XObjects, in the same order and with the same duplicates as
+    /// PyMuPDF. Inline images are not listed (as in PyMuPDF).
     ///
-    /// Returns an array of ImageInfo structs with metadata about each image.
-    /// Only works for PDF pages. The caller must free the returned slice.
+    /// Only works for PDF pages. The caller must free the returned slice; the
+    /// strings in it are borrowed from the document (see `ImageInfo`).
     pub fn getImages(self: *Self, allocator: std.mem.Allocator) Error![]ImageInfo {
-        const pdf_doc = self.doc.asPdf() orelse return Error.NotAPdf;
-        const pdf_page = c.c.pdf_page_from_fz_page(self.doc.ctx.ptr, self.ptr);
-        if (pdf_page == null) return Error.NotAPdf;
-
-        const max_images = 256;
-        var c_infos: [max_images]c.c.mupdf_shim_image_info = undefined;
-
-        const count = c.c.mupdf_shim_page_images(
-            self.doc.ctx.ptr,
-            pdf_doc,
-            pdf_page,
-            &c_infos,
-            max_images,
-        );
-
-        if (count <= 0) {
-            const empty = allocator.alloc(ImageInfo, 0) catch return Error.OutOfMemory;
-            return empty;
-        }
-
-        const n: usize = @intCast(count);
-        const results = allocator.alloc(ImageInfo, n) catch return Error.OutOfMemory;
-
-        for (0..n) |i| {
-            results[i] = ImageInfo{
-                .xref = c_infos[i].xref,
-                .width = c_infos[i].width,
-                .height = c_infos[i].height,
-                .bpc = c_infos[i].bpc,
-                .components = c_infos[i].n_components,
-                .colorspace = if (c_infos[i].colorspace_name) |cs| std.mem.span(cs) else "",
-                .filter = if (c_infos[i].filter_name) |f| std.mem.span(f) else "",
-                .ref_name = if (c_infos[i].ref_name) |r| std.mem.span(r) else "",
-            };
-        }
-
-        return results;
+        return image_api.pageImages(self, allocator);
     }
 
     /// Load an image by its xref number for extraction.
@@ -1915,25 +1928,8 @@ pub const SearchHit = struct {
     mark: bool,
 };
 
-/// Metadata for an embedded image on a page.
-pub const ImageInfo = struct {
-    /// PDF object cross-reference number.
-    xref: i32,
-    /// Image width in pixels.
-    width: i32,
-    /// Image height in pixels.
-    height: i32,
-    /// Bits per component.
-    bpc: i32,
-    /// Number of color components.
-    components: i32,
-    /// Colorspace name (e.g., "DeviceRGB").
-    colorspace: []const u8,
-    /// Compression filter name (e.g., "DCTDecode" for JPEG).
-    filter: []const u8,
-    /// Reference name in the page's Resources/XObject dict.
-    ref_name: []const u8,
-};
+/// Metadata for an image used by a page (see images.zig).
+pub const ImageInfo = image_api.ImageInfo;
 
 /// A loaded image from a PDF, ready for extraction.
 pub const Image = struct {

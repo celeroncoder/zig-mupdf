@@ -791,6 +791,8 @@ pub fn build(b: *std.Build) void {
         .files = &.{
             "src/mupdf_shim.c",
             "src/mupdf_shim_parity.c",
+            "src/mupdf_shim_drawings.c",
+            "src/mupdf_shim_images.c",
         },
         .flags = mupdf_cflags,
     });
@@ -1025,6 +1027,79 @@ pub fn build(b: *std.Build) void {
 
     const batch_bench_step = b.step("bench-batch", "Run the whole-document batch benchmark (args: op pdf threads iterations)");
     batch_bench_step.dependOn(&run_batch_bench.step);
+
+    // ============================================
+    // Shared before/after benchmark (compiles against older commits too)
+    // ============================================
+    const ba_bench_module = b.createModule(.{
+        .root_source_file = b.path("benchmarks/before_after_bench.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+
+    ba_bench_module.addImport("mupdf", mupdf_module);
+
+    const ba_bench_exe = b.addExecutable(.{
+        .name = "mupdf-before-after-bench",
+        .root_module = ba_bench_module,
+    });
+
+    b.installArtifact(ba_bench_exe);
+
+    const run_ba_bench = b.addRunArtifact(ba_bench_exe);
+    run_ba_bench.step.dependOn(b.getInstallStep());
+
+    if (b.args) |args| {
+        run_ba_bench.addArgs(args);
+    }
+
+    const ba_bench_step = b.step("bench-before-after", "Run the shared before/after benchmark (args: op pdf [--iters N ...])");
+    ba_bench_step.dependOn(&run_ba_bench.step);
+
+    // ============================================
+    // hasDrawings / countDrawings parity + timing tool
+    // ============================================
+    const drawings_bench_module = b.createModule(.{
+        .root_source_file = b.path("benchmarks/drawings_bench.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    drawings_bench_module.addImport("mupdf", mupdf_module);
+
+    const drawings_bench_exe = b.addExecutable(.{
+        .name = "mupdf-drawings-bench",
+        .root_module = drawings_bench_module,
+    });
+    b.installArtifact(drawings_bench_exe);
+
+    const run_drawings_bench = b.addRunArtifact(drawings_bench_exe);
+    run_drawings_bench.step.dependOn(b.getInstallStep());
+    if (b.args) |args| {
+        run_drawings_bench.addArgs(args);
+    }
+
+    const drawings_bench_step = b.step("bench-drawings", "List or time hasDrawings/countDrawings (args: list <file>... | time <file> <page> [iterations])");
+    drawings_bench_step.dependOn(&run_drawings_bench.step);
+
+    // ============================================
+    // Image listing / extraction dump for scripts/image_parity.py
+    // ============================================
+    const image_dump_module = b.createModule(.{
+        .root_source_file = b.path("scripts/image_parity_dump.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    image_dump_module.addImport("mupdf", mupdf_module);
+    const image_dump_exe = b.addExecutable(.{
+        .name = "mupdf-image-parity-dump",
+        .root_module = image_dump_module,
+    });
+    b.installArtifact(image_dump_exe);
+    const run_image_dump = b.addRunArtifact(image_dump_exe);
+    run_image_dump.step.dependOn(b.getInstallStep());
+    if (b.args) |args| run_image_dump.addArgs(args);
+    const image_dump_step = b.step("image-parity-dump", "Dump getImages/extractImage results as JSON (args: out_dir pdf...)");
+    image_dump_step.dependOn(&run_image_dump.step);
 
     // ============================================
     // Per-page text dump for scripts/text_parity.py (diff against PyMuPDF)

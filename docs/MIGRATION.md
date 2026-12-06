@@ -291,26 +291,68 @@ use `toPng`.
 
 ## Extract images
 
+The stored image files, as PyMuPDF's `extract_image` returns them:
+
 ```python
-for img in page.get_images():
-    xref = img[0]
-    pix = pymupdf.Pixmap(doc, xref)
-    pix.save(f"img-{xref}.png")
+for img in page.get_images(full=True):
+    xref, smask, width, height, bpc, cs, alt_cs, name, filt, referencer = img
+    info = doc.extract_image(xref)
+    upload(f"img-{xref}.{info['ext']}", info["image"])
 ```
 
 ```zig
 const images = try page.getImages(allocator);
 defer allocator.free(images);
 for (images) |info| {
-    var image = try page.loadImage(info.xref);
-    defer image.deinit();
-    var image_pix = try image.toPixmap();
-    defer image_pix.deinit();
+    var img = try doc.extractImage(allocator, info.xref);
+    defer img.deinit(allocator);
 
     var name_buf: [64]u8 = undefined;
-    const name = try std.fmt.bufPrint(&name_buf, "img-{d}.png", .{info.xref});
-    try image_pix.savePng(name);
+    const name = try std.fmt.bufPrint(&name_buf, "img-{d}.{s}", .{ info.xref, img.ext });
+    try std.fs.cwd().writeFile(.{ .sub_path = name, .data = img.image });
 }
+```
+
+`getImages` returns the same entries as `get_images(full=True)`, in the same
+order and with the same duplicates (an image drawn under two names, or from a
+Form XObject, is listed each time). The tuple fields map to `ImageInfo` as
+`xref`, `smask`, `width`, `height`, `bpc`, `colorspace`, `alt_colorspace`,
+`ref_name` (PyMuPDF `name`), `filter` and `referencer`; without `full=True`
+PyMuPDF just drops `referencer`. The strings are borrowed from the document,
+so copy them if you need them after `doc.deinit()`. Inline images are not
+listed (PyMuPDF does not list them either), and an image dictionary written
+directly into the resources has `xref` 0, which `extractImage` rejects like
+PyMuPDF does.
+
+`extractImage` returns the same bytes as `extract_image(xref)["image"]`:
+
+| Stored as | `ext` | `image` |
+|---|---|---|
+| `DCTDecode` (gray / RGB) | `jpeg` | the stored stream, unchanged |
+| `DCTDecode` CMYK | `jpeg` | re-encoded JPEG (inverted CMYK, quality 95) |
+| `JPXDecode` | `jpx` | the stored stream, unchanged |
+| anything else (`FlateDecode`, `LZWDecode`, `RunLengthDecode`, `CCITTFaxDecode`, `JBIG2Decode`, unfiltered, ...) | `png` | PNG encoded by MuPDF |
+
+The other `extract_image` keys are fields: `width`, `height`, `colorspace`
+(component count), `bpc`, `xres`, `yres`, `smask`, `cs_name` (`cs-name`) and
+`size()`. A bad xref or an object that is not an image gives
+`error.InvalidArgument` (PyMuPDF's `ValueError`). Like PyMuPDF, the image's
+`/SMask` is not applied; extract `img.smask` separately if you need it.
+
+To work with decoded pixels instead (PyMuPDF `Pixmap(doc, xref)`):
+
+```python
+pix = pymupdf.Pixmap(doc, xref)
+pix.save(f"img-{xref}.png")
+```
+
+```zig
+const xref = 12; // from getImages
+var image = try page.loadImage(xref);
+defer image.deinit();
+var image_pix = try image.toPixmap();
+defer image_pix.deinit();
+try image_pix.savePng("img.png");
 ```
 
 ## Merge, split and reorder
@@ -566,6 +608,29 @@ defer worker_doc.deinit();
 A document and everything loaded from it belongs to the context that opened
 it; do not pass pages between threads.
 
+## Does a page have vector graphics?
+
+```python
+has_vectors = bool(page.get_drawings())
+n_paths = len(page.get_drawings())
+```
+
+```zig
+const has_vectors = try page.hasDrawings();
+const n_paths = try page.countDrawings();
+std.debug.print("vectors: {}, paths: {d}\n", .{ has_vectors, n_paths });
+```
+
+Both give the same answer as PyMuPDF on every page, because they count the
+same things: filled and stroked paths in the page contents, form XObjects,
+tiling patterns, soft masks, annotations and widgets. A path still counts
+when it is invisible, zero-size, off the page or clipped away. Clip paths,
+text (Type 3 glyphs included), images and shadings do not count, and neither
+does content in a hidden layer or a hidden annotation. `hasDrawings` stops
+reading the page at the first path and allocates nothing for it, so use it
+when you only need `bool(...)`. The path details (`items`, colours, `rect`,
+`extended=True` clips and groups) are not available.
+
 ## Not available yet
 
 If your script depends on one of these, it cannot be ported today:
@@ -573,7 +638,8 @@ If your script depends on one of these, it cannot be ported today:
 - drawing onto pages: `insert_text`, `insert_textbox`, `insert_image`,
   `insert_htmlbox`, `draw_*`, `Shape`, `TextWriter`, `show_pdf_page`
 - EPUB, MOBI, FB2, HTML, TXT and Office input; `Story`
-- `find_tables`, `get_drawings`
+- `find_tables`; the path details of `get_drawings` (only `bool()` and `len()`
+  have equivalents, see above)
 - OCR
 - `xref_*` object access, embedded files, layers (OCGs), page labels
 - creating links and form fields (`insert_link`, `add_widget`)

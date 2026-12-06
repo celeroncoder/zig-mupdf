@@ -199,6 +199,49 @@ Machine: Intel Xeon 6975P-C, 4 vCPUs, Zig 0.15.2 `ReleaseFast`. Each server is p
 * **Differential check:** all 13 `tests/fixtures/*.pdf` plus 30 byte-mutated copies of `multipage.pdf`, each sent 3× through `/info`, `/text` (pages 0 and 1), `/search`, `/render` (`png`, `jpeg`, `png-small`) and `/text-all` (all pages, `1..3`, from page 9). That is 1,290 responses, byte-identical between `main` and the branch, ignoring `/text-all`'s `threads` value. Status codes match too.
 * **2-minute soak at c=8:** 40% `/text` on rotating pages, 20% unique `/text`, 15% `/render` (PNG and JPEG), 15% repeat `/text-all`, 10% unique `/text-all`. 0 errors on both builds. `main` served 1,715 requests with a peak RSS of 63 MB. The branch served 9,924 with a peak of 77 MB, and RSS was flat (first-quarter max 75.7 MB, last-quarter max 73.2 MB).
 
+## 7. Before/after across PRs #2–#6 (KHU-20)
+
+**Date:** 2026-12-06. BEFORE = `938da453` (main before the merges; MuPDF pre-1.28.0 snapshot), AFTER = `90456a35` (PRs #2–#6; MuPDF 1.28.6), plus PyMuPDF 2.2 (MuPDF 1.28.6). One machine: Intel Xeon Platinum 8559C. Every process (library benchmarks, servers and the load generator) is pinned to CPUs 0,1, one physical core with SMT, because the VM autoscales between 2 and 4 vCPUs. Zig 0.15.2 `ReleaseFast`. Library cells are the median of 5 per-process medians with the order of the three implementations rotated every round; server cells are the median of 3 rounds with a fresh server each round. Full report with charts: `benchmarks/results/before_after_report.html`; raw data: `benchmarks/results/before_after_*.json`.
+
+| Metric | BEFORE | AFTER | PyMuPDF | AFTER vs BEFORE |
+|---|---:|---:|---:|---:|
+| Open from memory, 6.9 MB PDF | 0.495 ms | **0.008 ms** | 0.075 ms | 61× |
+| Text, one page (example.pdf p0) | **9.26 ms** | 9.40 ms | 10.5 ms | 0.98× |
+| Text, all 72 pages, one thread | **662 ms** | 680 ms | 738 ms | 0.97× |
+| Search "the", all 72 pages | **664 ms** | 684 ms | 744 ms | 0.97× |
+| Render 2× + PNG, text page | 36.2 ms | **12.1 ms** (fast PNG) | 36.6 ms | 2.99× |
+| Render 2× + PNG, mixed page | 60.9 ms | **31.6 ms** | 61.6 ms | 1.93× |
+| Render 2× + PNG, photo page | 163 ms | **81.3 ms** | 152 ms | 2.00× |
+| Image-heavy page, render 2× (no encode) | 85.3 ms | 78.8 ms | **75.5 ms** | 1.08× |
+| All-page text, 72 pages | 666 ms (loop) | **371 ms** (batch, 2 threads) | 739 ms (loop) / 378 ms (2-process warm pool) | 1.79× |
+| All-page render 1×, 72 pages | 944 ms (loop) | **580 ms** (batch, 2 threads) | 985 ms (loop) / 713 ms (2-process warm pool) | 1.63× |
+| Server `/text`, repeat document, c=8 | 123 req/s | **698 req/s** | 97.7 req/s | 5.7× |
+| Server `/text`, one-off documents, c=8 | 121 req/s | 121 req/s | 95.5 req/s | 1.00× |
+| Server `/render` 2×, one-off documents, c=8 | 26.9 req/s | **47.0 req/s** | 25.2 req/s | 1.75× |
+| Server, all 72 pages' text, one-off doc, c=1 | 1,092 ms (72× `/text`) | **378 ms** (`/text-all`) | 747 ms (`/text-all` loop) | 2.9× |
+| Server CPU per `/text`, repeat / one-off | 13.6 / 13.4 ms | **0.9** / 13.5 ms | 17.4 / 17.4 ms | |
+| Server peak RSS under load (2 workers) | **52 MB** | 59 MB | 282 MB | 0.88× |
+| PyMuPDF parity rows (supported / partial / missing, of 188) | ≈ 48 / 27 / 113 | 87 / 22 / 79 | 188 / 0 / 0 | +39 supported |
+
+* **Pixels:** all 124 pages of `example.pdf`, `text.pdf`, `images.pdf` and `image_heavy.pdf` render identically on BEFORE and AFTER (SHA-256 of the 2× pixmap). AFTER matches PyMuPDF on 123; page 15 of `example.pdf` differs in 854 pixels of one hairline row (max 17/255), on BEFORE too, so it is a compiler difference, not one of these PRs. `zig build test` on AFTER: 167/167 passed.
+* **Regressions:** text extraction and search are 2–3% slower after the MuPDF bump (dense-text search +11%), consistent in every process; no PR touched that code. Render of vector/text pages is flat here (±1%; PR #5 measured ~+2% on another VM). Fast PNGs are bigger on text (+18%) and mixed (+8%) pages, 29% smaller on photo pages. AFTER's server peaks ~7 MB higher (document cache). One-off `/text-all` at c=8 has a higher p50 than PyMuPDF (2.9 vs 2.1 s) despite 25% more throughput, because each request takes both batch threads and the rest queue FIFO.
+* **Caveats:** 2 vCPUs, so batch scaling stops at 2 threads and the load generator competes with the server for CPU. A warm PyMuPDF multiprocessing pool gets within 2% of `mupdf.batch` on text (378 vs 371 ms) but uses 159 MB vs 17 MB. The BEFORE parity count is a re-scoring of today's matrix against the old sources (`scripts/parity_counts_at.py` + 12 manual corrections), not a tracked number.
+
+Reproduce (the harness compiles against the old commit too):
+
+```bash
+git worktree add --detach ../before 938da453
+(cd ../before && git submodule update --init --recursive .context/mupdf)
+cp benchmarks/before_after_bench.zig ../before/benchmarks/   # and append the bench-before-after step from build.zig
+(cd ../before && zig build -Doptimize=ReleaseFast) && zig build -Doptimize=ReleaseFast
+python3 benchmarks/make_corpus.py /tmp/corpus && python3 benchmarks/gen_image_corpus.py /tmp/corpus/image_heavy.pdf && cp examples/example.pdf /tmp/corpus/
+python3 benchmarks/before_after.py --before ../before --after . --corpus /tmp/corpus --rounds 5 --json benchmarks/results/before_after_lib.json
+python3 benchmarks/before_after_server.py --before ../before --after . --rounds 3 --json benchmarks/results/before_after_server.json
+python3 scripts/parity_counts_at.py ../before --overrides benchmarks/results/parity_938da453_overrides.json --json benchmarks/results/parity_counts.json
+python3 benchmarks/before_after_report.py --lib benchmarks/results/before_after_lib.json --server benchmarks/results/before_after_server.json \
+    --parity benchmarks/results/parity_counts.json --out benchmarks/results/before_after_report.html
+```
+
 ## How to reproduce
 
 ```bash

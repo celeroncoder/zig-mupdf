@@ -12,6 +12,7 @@ High-performance PDF processing library for Zig, wrapping the [MuPDF](https://mu
 - **Text extraction** -- plain text (MuPDF's layout, or byte-identical to PyMuPDF's `get_text()`), words, blocks, spans (font, size, colour), JSON/HTML/XML, clip rectangles
 - **Search** -- find text on pages with hit rectangles
 - **Image extraction** -- enumerate and extract embedded images
+- **Vector graphics check** -- `page.hasDrawings()` / `countDrawings()`, same answer as PyMuPDF's `bool(get_drawings())` / `len(...)`, with an early exit
 - **Transformations** -- full `Matrix` API (scale, rotate, translate, concat)
 - **Links & rotation** -- iterate page links, read page rotation
 - **Parallel batch operations** -- `mupdf.batch.textAll` / `renderAll` fan the pages of a document out over every CPU core, in page order, with per-page error isolation
@@ -24,7 +25,7 @@ High-performance PDF processing library for Zig, wrapping the [MuPDF](https://mu
 ```bash
 git clone --recurse-submodules https://github.com/celeroncoder/zig-mupdf.git
 cd zig-mupdf
-zig build test          # Run 177 tests
+zig build test          # Run 204 tests
 zig build run -- examples/example.pdf   # Run pdf-info example
 ```
 
@@ -299,8 +300,9 @@ page.createAnnotation(type) / getAnnotations()   // Annotations
 page.applyRedactions(options)                    // Permanently remove redacted content
 page.getWidgets()                                // Form fields (read and fill)
 page.search(needle, allocator)                   // Search hits
-page.getImages(allocator)                        // Image list
-page.loadImage(xref)                             // Load image by xref
+page.getImages(allocator)                        // Image list (PyMuPDF get_images(full=True))
+page.loadImage(xref)                             // Load image by xref (decoded pixels)
+doc.extractImage(allocator, xref)                // Stored image file (PyMuPDF extract_image)
 page.loadLinks()                                 // Link list
 ```
 
