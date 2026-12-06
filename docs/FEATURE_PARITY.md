@@ -27,7 +27,7 @@ Status meanings:
 | Page geometry | 4 | 1 | 4 |
 | Rendering and pixmaps | 14 | 2 | 8 |
 | Text extraction and search | 15 | 3 | 7 |
-| Images | 4 | 0 | 5 |
+| Images | 5 | 0 | 5 |
 | Links | 1 | 1 | 4 |
 | Annotations | 8 | 3 | 7 |
 | Redaction | 2 | 0 | 0 |
@@ -36,7 +36,7 @@ Status meanings:
 | Vector graphics and tables | 1 | 0 | 4 |
 | Geometry helpers | 3 | 2 | 2 |
 | Other | 2 | 1 | 6 |
-| **Total** | **91** | **20** | **79** |
+| **Total** | **92** | **20** | **79** |
 
 Reading and transforming existing PDFs (extract, render, search, merge,
 split, encrypt, redact, annotate, fill forms, bookmarks) is covered.
@@ -292,7 +292,8 @@ Not text differences, but worth knowing:
 | `doc.extract_image(xref)` | `doc.extractImage(allocator, xref)` | SUPPORTED | Same bytes and keys as PyMuPDF: stored JPEG / JPX streams unchanged, CMYK JPEG re-encoded, everything else as MuPDF's PNG. Checked byte for byte against PyMuPDF with `scripts/image_parity.py`. |
 | `Pixmap(doc, xref)` | `page.loadImage(xref).toPixmap()` | SUPPORTED | |
 | image position via `get_text("dict")` image blocks | `TextBlock.image_transform`, `bbox` with `.preserve_images` | SUPPORTED | |
-| `page.get_image_info()`, `get_image_rects()`, `get_image_bbox()` | - | MISSING | Use image blocks for positions. |
+| `page.get_image_info(hashes, xrefs)`, `len(page.get_image_info())` | `page.getImageInfo(allocator, .{ .hashes, .xrefs })`, `page.countImages()` | SUPPORTED | Same entries, order and fields (bbox, transform, width, height, colorspace, cs-name, xres, yres, bpc, size, has-mask, digest, xref), checked against PyMuPDF by `scripts/compare_image_info.py`. `countImages` skips the text page and shading rasterisation. An image that fails to decode gets no digest instead of raising. |
+| `page.get_image_rects()`, `get_image_bbox()` | - | MISSING | Filter `getImageInfo(.{ .xrefs = true })` by `xref`. |
 | `page.insert_image()` | - | MISSING | |
 | `page.replace_image()`, `delete_image()` | - | MISSING | |
 | `doc.rewrite_images()` (recompress) | - | MISSING | |

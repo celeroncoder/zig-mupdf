@@ -355,6 +355,31 @@ defer image_pix.deinit();
 try image_pix.savePng("img.png");
 ```
 
+## Image positions and counts
+
+```python
+n = len(page.get_image_info())                # images drawn on the page
+for info in page.get_image_info(xrefs=True):
+    print(info["bbox"], info["width"], info["height"], info["xref"])
+```
+
+```zig
+const n = try page.countImages(); // same number, no text page built
+
+var drawn = try page.getImageInfo(allocator, .{ .xrefs = true });
+defer drawn.deinit();
+for (drawn.items) |info| {
+    std.debug.print("{any} {d}x{d} xref={d}\n", .{ info.bbox, info.width, info.height, info.xref });
+}
+_ = n;
+```
+
+Both count draws, not image objects, exactly like PyMuPDF: an image drawn
+twice is two entries, and inline images, images inside form XObjects and
+annotation appearances, and shadings are included; draws with fill alpha below
+0.5 are not. `bbox` and `transform` are in unrotated page coordinates, as in
+PyMuPDF.
+
 ## Merge, split and reorder
 
 ```python

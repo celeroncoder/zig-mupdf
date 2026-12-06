@@ -792,6 +792,7 @@ pub fn build(b: *std.Build) void {
             "src/mupdf_shim.c",
             "src/mupdf_shim_parity.c",
             "src/mupdf_shim_drawings.c",
+            "src/mupdf_shim_image_info.c",
             "src/mupdf_shim_images.c",
         },
         .flags = mupdf_cflags,
@@ -1100,6 +1101,31 @@ pub fn build(b: *std.Build) void {
     if (b.args) |args| run_image_dump.addArgs(args);
     const image_dump_step = b.step("image-parity-dump", "Dump getImages/extractImage results as JSON (args: out_dir pdf...)");
     image_dump_step.dependOn(&run_image_dump.step);
+
+    // ============================================
+    // Page.getImageInfo / countImages dump + timing (scripts/compare_image_info.py)
+    // ============================================
+    const image_info_module = b.createModule(.{
+        .root_source_file = b.path("benchmarks/image_info_dump.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    image_info_module.addImport("mupdf", mupdf_module);
+
+    const image_info_exe = b.addExecutable(.{
+        .name = "mupdf-image-info",
+        .root_module = image_info_module,
+    });
+    b.installArtifact(image_info_exe);
+
+    const run_image_info = b.addRunArtifact(image_info_exe);
+    run_image_info.step.dependOn(b.getInstallStep());
+    if (b.args) |args| {
+        run_image_info.addArgs(args);
+    }
+
+    const image_info_step = b.step("image-info", "Dump or time Page.getImageInfo/countImages (args: dump <file> [xrefs] | time <file> <iterations>)");
+    image_info_step.dependOn(&run_image_info.step);
 
     // ============================================
     // Per-page text dump for scripts/text_parity.py (diff against PyMuPDF)

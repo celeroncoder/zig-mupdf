@@ -25,7 +25,7 @@ High-performance PDF processing library for Zig, wrapping the [MuPDF](https://mu
 ```bash
 git clone --recurse-submodules https://github.com/celeroncoder/zig-mupdf.git
 cd zig-mupdf
-zig build test          # Run 204 tests
+zig build test          # Run 209 tests
 zig build run -- examples/example.pdf   # Run pdf-info example
 ```
 
