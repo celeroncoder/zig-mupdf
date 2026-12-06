@@ -16,7 +16,7 @@
 | Verification hardening (see `VERIFICATION.md`) | **Complete** | 10 new |
 | PyMuPDF parity (see `docs/FEATURE_PARITY.md`, `docs/MIGRATION.md`) | **Partial**: text modes, render options, merge/page editing, save to memory + encryption, TOC writing, redaction, form filling done; content creation, tables, OCR and more still missing | 25 new |
 
-**Total tests passing: 134** (`zig build test --summary all`)
+**Total tests passing: 153** (`zig build test --summary all`)
 
 ---
 
@@ -174,6 +174,6 @@ zig-mupdf/
 
 ```bash
 zig build          # Build the library
-zig build test     # Run all tests (134 tests)
+zig build test     # Run all tests (153 tests)
 zig build run-pdf-info -- path/to/file.pdf  # Run example
 ```
