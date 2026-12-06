@@ -327,7 +327,9 @@ pub fn build(b: *std.Build) void {
             "thirdparty/brotli/c/dec/bit_reader.c",
             "thirdparty/brotli/c/dec/decode.c",
             "thirdparty/brotli/c/dec/huffman.c",
+            "thirdparty/brotli/c/dec/prefix.c",
             "thirdparty/brotli/c/dec/state.c",
+            "thirdparty/brotli/c/dec/static_init.c",
             "thirdparty/brotli/c/enc/backward_references.c",
             "thirdparty/brotli/c/enc/backward_references_hq.c",
             "thirdparty/brotli/c/enc/bit_cost.c",
@@ -348,6 +350,8 @@ pub fn build(b: *std.Build) void {
             "thirdparty/brotli/c/enc/memory.c",
             "thirdparty/brotli/c/enc/metablock.c",
             "thirdparty/brotli/c/enc/static_dict.c",
+            "thirdparty/brotli/c/enc/static_dict_lut.c",
+            "thirdparty/brotli/c/enc/static_init.c",
             "thirdparty/brotli/c/enc/utf8_util.c",
         },
         .flags = &.{
@@ -435,7 +439,10 @@ pub fn build(b: *std.Build) void {
         "-DFZ_ENABLE_MOBI=0",
         "-DFZ_ENABLE_FB2=0",
         "-DFZ_ENABLE_TXT=0",
+        "-DFZ_ENABLE_MD=0",
         "-DFZ_ENABLE_OFFICE=0",
+        // Hyphenation dictionaries are only used by the (disabled) HTML engine
+        "-DFZ_ENABLE_HYPHEN=0",
         // Disable OCR (requires Tesseract/Leptonica)
         "-DFZ_ENABLE_OCR=0",
         // Disable JavaScript (we can enable MuJS later if needed)
@@ -469,8 +476,10 @@ pub fn build(b: *std.Build) void {
             "source/fitz/context.c",
             "source/fitz/crypt-aes.c",
             "source/fitz/crypt-arc4.c",
+            "source/fitz/crypt-chacha20.c",
             "source/fitz/crypt-md5.c",
             "source/fitz/crypt-sha2.c",
+            "source/fitz/cull-device.c",
             "source/fitz/deskew.c",
             "source/fitz/device.c",
             "source/fitz/directory.c",
@@ -677,6 +686,7 @@ pub fn build(b: *std.Build) void {
             "source/pdf/pdf-signature.c",
             "source/pdf/pdf-store.c",
             "source/pdf/pdf-stream.c",
+            "source/pdf/pdf-struct.c",
             "source/pdf/pdf-subset.c",
             "source/pdf/pdf-type3.c",
             "source/pdf/pdf-unicode.c",
@@ -956,4 +966,30 @@ pub fn build(b: *std.Build) void {
 
     const bench_step = b.step("bench-engine", "Run the in-process engine benchmark (args: pdf iterations page)");
     bench_step.dependOn(&run_bench.step);
+
+    // ============================================
+    // Per-phase open/render benchmark (no PNG encode)
+    // ============================================
+    const or_bench_module = b.createModule(.{
+        .root_source_file = b.path("benchmarks/open_render_bench.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+    });
+    or_bench_module.addImport("mupdf", mupdf_module);
+
+    const or_bench_exe = b.addExecutable(.{
+        .name = "mupdf-open-render-bench",
+        .root_module = or_bench_module,
+    });
+    b.installArtifact(or_bench_exe);
+
+    const run_or_bench = b.addRunArtifact(or_bench_exe);
+    run_or_bench.step.dependOn(b.getInstallStep());
+    if (b.args) |args| {
+        run_or_bench.addArgs(args);
+    }
+
+    const or_bench_step = b.step("bench-open-render", "Run the per-phase open/render benchmark (args: pdf iterations page scale [copy])");
+    or_bench_step.dependOn(&run_or_bench.step);
 }

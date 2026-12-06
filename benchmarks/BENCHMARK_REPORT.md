@@ -65,9 +65,38 @@ Before this PR, the Zig server was single-threaded: `/render` was flat at ~11.5 
 | open + load + render 1× + PNG | 40.01 ms | 40.08 ms | 46.12 | 51.30 | 1.00× |
 | open + load + render 2× + PNG | **81.56 ms** | 85.15 ms | 88.33 | 93.37 | 1.04× |
 
-**The engines are effectively equal**, since both are MuPDF 1.28. PyMuPDF is slightly faster at open (it avoids a buffer copy that `Document.openFromMemory` makes). Zig is 14% faster at text, which includes PyMuPDF's conversion to a Python `str`. Render and PNG encoding are identical within noise. So the HTTP-level speedups above come from the server and framework layer, not from the PDF engine.
+**The engines are effectively equal**, since both are MuPDF 1.28. PyMuPDF is slightly faster at open (at the time `Document.openFromMemory` copied its input; it is zero-copy now, see the per-phase section below). Zig is 14% faster at text, which includes PyMuPDF's conversion to a Python `str`. Render and PNG encoding are identical within noise. So the HTTP-level speedups above come from the server and framework layer, not from the PDF engine.
 
 Earlier review figures for comparison (different methodology: Zig over HTTP vs PyMuPDF in-process): Zig over HTTP 26 ms text / 106 ms render 2×, PyMuPDF in-process 20 / 96 ms. Here, Zig over HTTP at c=1 is 18.0 ms text / 85.5 ms render 2×, and PyMuPDF in-process is 18.3 / 85.2 ms. HTTP overhead in the Zig server is now ~2 ms for text and ~4 ms for render (upload + response).
+
+## Open and image-heavy render, per phase (2026-12-06)
+
+The table above predates two changes: `Document.openFromMemory` is now zero-copy, and the vendored MuPDF moved from a pre-release 1.28 snapshot (2026-03-26) to the 1.28.6 tag. This section measures both, phase by phase, with no PNG encode.
+
+Machine: Intel Xeon 6975P-C, 2 vCPUs, Zig 0.15.2 `-Doptimize=ReleaseFast`, PyMuPDF 1.28.2 (MuPDF 1.28.2). Each cell is the median of per-process medians (fresh process, 3 warm-ups, 20 iterations; 9 processes for the image-heavy file, 5 for the others), min..max in brackets. Corpus: `benchmarks/gen_image_corpus.py` (6 pages, one 1600x1200 and one 1200x900 progressive JPEG per page, 6.9 MB), rendered at 2x to a raw RGB pixmap.
+
+| phase (ms) | zig before | zig after | PyMuPDF |
+|---|---:|---:|---:|
+| open, 6.9 MB | 1.117 (0.842..1.204) | **0.040** (0.032..0.044) | 0.272 (0.244..0.284) |
+| open, 50 MB (padded) | 22.33 (21.89..23.73) | **0.041** (0.034..0.043) | 0.234 (0.194..0.303) |
+| render image-heavy page 0 | 87.51 (86.64..99.13) | 80.76 (79.72..86.04) | **77.15** (76.18..78.23) |
+| render example.pdf page 0 | **19.54** (19.43..19.93) | 19.98 (19.75..20.28) | 20.50 (20.39..20.80) |
+| render example.pdf page 10 | **18.47** (18.30..18.56) | 18.87 (18.81..19.08) | 19.41 (19.35..19.46) |
+
+- **Open** was a full copy of the input (about 0.15 ms per MB here, 0.45 ms per MB on the 50 MB file once it falls out of cache). Zero-copy open is flat at 0.04 ms regardless of size, and faster than PyMuPDF, which also wraps the caller's bytes without copying (`fz_open_memory`) but pays Python binding overhead. `openFromMemoryCopy` keeps the old cost for callers who need it.
+- **Image-heavy render** was 13.4% slower than PyMuPDF and is now 4.7% slower. A profile put 8.6% of render time in a byte-at-a-time copy loop in MuPDF's DCT filter (`next_dctd`), hit whenever a JPEG scanline is wider than the filter's 4096-byte buffer. Upstream replaced the loop with `memcpy` before the 1.28.0 release; the vendored snapshot predated that. The remaining gap is compiler code generation (Zig's clang vs the wheel's GCC) in libjpeg's progressive Huffman decoder and MuPDF's image scaler: same source, same pixels. Adding `-O3` for the C code moved it by under 1% and was not kept.
+- **Other pages** render about 2% slower on 1.28.6 than on the old snapshot, still ahead of PyMuPDF.
+- **Pixels are unchanged**: all 72 pages of `examples/example.pdf` and the four renderable test fixtures hash identically (SHA-256 of the 2x pixmap) before and after, and match PyMuPDF on every page compared.
+
+Reproduce:
+
+```bash
+zig build -Doptimize=ReleaseFast
+python3 benchmarks/gen_image_corpus.py                        # benchmarks/results/image_heavy.pdf
+python3 benchmarks/gen_image_corpus.py big50.pdf --pad-mb 50  # optional large file
+python3 benchmarks/open_render_benchmark.py --rounds 9
+python3 benchmarks/open_render_benchmark.py --pdf examples/example.pdf --page 10
+```
 
 ## How to reproduce
 

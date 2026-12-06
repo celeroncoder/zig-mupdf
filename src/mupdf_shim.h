@@ -59,8 +59,13 @@ fz_document *mupdf_shim_open_document(fz_context *ctx, const char *filename);
 /* Safely open a document from stream - returns NULL on error */
 fz_document *mupdf_shim_open_document_with_stream(fz_context *ctx, const char *magic, fz_stream *stream);
 
-/* Safely open a document from a memory buffer - returns NULL on error */
+/* Safely open a document from a private copy of a memory buffer - returns NULL on error */
 fz_document *mupdf_shim_open_document_with_buffer(fz_context *ctx, const char *magic, const unsigned char *data, size_t len);
+
+/* Safely open a document over the caller's memory without copying it - returns NULL on error.
+ * `data` is borrowed: it must stay valid and unmodified until the document
+ * (and every page loaded from it) has been dropped. */
+fz_document *mupdf_shim_open_document_with_shared_buffer(fz_context *ctx, const char *magic, const unsigned char *data, size_t len);
 
 /* Safely register all compiled-in document handlers - returns 0 on success, -1 on error */
 int mupdf_shim_register_document_handlers(fz_context *ctx);
