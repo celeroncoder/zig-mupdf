@@ -299,8 +299,9 @@ page.createAnnotation(type) / getAnnotations()   // Annotations
 page.applyRedactions(options)                    // Permanently remove redacted content
 page.getWidgets()                                // Form fields (read and fill)
 page.search(needle, allocator)                   // Search hits
-page.getImages(allocator)                        // Image list
-page.loadImage(xref)                             // Load image by xref
+page.getImages(allocator)                        // Image list (PyMuPDF get_images(full=True))
+page.loadImage(xref)                             // Load image by xref (decoded pixels)
+doc.extractImage(allocator, xref)                // Stored image file (PyMuPDF extract_image)
 page.loadLinks()                                 // Link list
 ```
 

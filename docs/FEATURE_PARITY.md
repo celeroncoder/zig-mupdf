@@ -27,7 +27,7 @@ Status meanings:
 | Page geometry | 4 | 1 | 4 |
 | Rendering and pixmaps | 14 | 2 | 8 |
 | Text extraction and search | 13 | 4 | 7 |
-| Images | 3 | 1 | 5 |
+| Images | 4 | 0 | 5 |
 | Links | 1 | 1 | 4 |
 | Annotations | 8 | 3 | 7 |
 | Redaction | 2 | 0 | 0 |
@@ -36,7 +36,7 @@ Status meanings:
 | Vector graphics and tables | 1 | 0 | 4 |
 | Geometry helpers | 3 | 2 | 2 |
 | Other | 2 | 1 | 6 |
-| **Total** | **88** | **22** | **79** |
+| **Total** | **89** | **21** | **79** |
 
 Reading and transforming existing PDFs (extract, render, search, merge,
 split, encrypt, redact, annotate, fill forms, bookmarks) is covered.
@@ -222,8 +222,8 @@ Ranked by how often they stop a migration:
 
 | PyMuPDF | zig-mupdf | Status | Notes |
 |---|---|---|---|
-| `page.get_images()` | `page.getImages(allocator)` | PARTIAL | xref, size, bpc, colorspace, filter, name; at most 256 images per page; no `full=True` (smask, referencer). |
-| `doc.extract_image(xref)` | `page.loadImage(xref)` + `toPixmap()` + `toPng` / `toJpeg` | SUPPORTED | Decoded pixels re-encoded; the original compressed stream is not returned. |
+| `page.get_images(full=True)` | `page.getImages(allocator)` | SUPPORTED | Every `full=True` field (xref, smask, width, height, bpc, colorspace, alt. colorspace, name, filter, referencer), no cap on the count, same order and duplicates as PyMuPDF (Form XObjects included). Names are raw bytes. |
+| `doc.extract_image(xref)` | `doc.extractImage(allocator, xref)` | SUPPORTED | Same bytes and keys as PyMuPDF: stored JPEG / JPX streams unchanged, CMYK JPEG re-encoded, everything else as MuPDF's PNG. Checked byte for byte against PyMuPDF with `scripts/image_parity.py`. |
 | `Pixmap(doc, xref)` | `page.loadImage(xref).toPixmap()` | SUPPORTED | |
 | image position via `get_text("dict")` image blocks | `TextBlock.image_transform`, `bbox` with `.preserve_images` | SUPPORTED | |
 | `page.get_image_info()`, `get_image_rects()`, `get_image_bbox()` | - | MISSING | Use image blocks for positions. |
