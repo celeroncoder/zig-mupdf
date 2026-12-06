@@ -243,7 +243,7 @@ default flags, with `TEXT_DEHYPHENATE`, and with `TEXT_PRESERVE_LIGATURES`
 and `TEXT_PRESERVE_WHITESPACE` turned off. With PyMuPDF 2.2 every page is
 byte-identical in all three settings on:
 
-- `tests/fixtures/*.pdf` and `examples/example.pdf` (99 pages);
+- `tests/fixtures/*.pdf` and `examples/example.pdf` (109 pages);
 - the generated corpus in `tests/fixtures/pymupdf_text` (65 pages:
   multi-column text, wrapped and justified paragraphs, hyphenation,
   ligatures, odd whitespace and spacing, rotated pages and rotated text,
