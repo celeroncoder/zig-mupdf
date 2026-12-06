@@ -780,6 +780,7 @@ pub fn build(b: *std.Build) void {
         .root = b.path("."),
         .files = &.{
             "src/mupdf_shim.c",
+            "src/mupdf_shim_parity.c",
         },
         .flags = mupdf_cflags,
     });
