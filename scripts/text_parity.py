@@ -565,12 +565,16 @@ q 72 250 100 30 re W n BT /F1 12 Tf 72 260 Td (inside clip) Tj 200 0 Td (outside
 BT /F4 12 Tf 72 200 Td (ABAB) Tj ET
 BT /F4 12 Tf 72 180 Td (PAPA) Tj ET
 BT /F5 12 Tf 72 150 Td (ABAB) Tj ET
+BT /F6 12 Tf 72 120 Td (\\001\\002\\000) Tj ET
+BT /F6 12 Tf 72 100 Td (\\000\\001) Tj ET
+BT /F6 12 Tf 72 80 Td (\\000) Tj ET
+BT /F1 12 Tf 72 60 Td (last line) Tj ET
 """
     form = b"BT /F1 12 Tf 72 230 Td (text inside a form XObject) Tj ET"
     objects = [
         b"<</Type/Catalog/Pages 2 0 R>>",
         b"<</Type/Pages/Count 1/Kids[3 0 R]>>",
-        b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 595 842]/Contents 4 0 R/Resources<</Font<</F1 5 0 R/F2 6 0 R/F3 7 0 R/F4 10 0 R/F5 12 0 R>>/XObject<</X1 11 0 R>>>>>>",
+        b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 595 842]/Contents 4 0 R/Resources<</Font<</F1 5 0 R/F2 6 0 R/F3 7 0 R/F4 10 0 R/F5 12 0 R/F6 13 0 R>>/XObject<</X1 11 0 R>>>>>>",
         stream_obj(content),
         b"<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding/WinAnsiEncoding>>",
         t3(b"0 0 750 750", b""),  # F2: no ToUnicode, unknown glyph names
@@ -580,6 +584,11 @@ BT /F5 12 Tf 72 150 Td (ABAB) Tj ET
         t3(b"0 -200 1000 900", b"/ToUnicode 8 0 R"),  # F4: tall font box
         stream_obj(form, b"/Type/XObject/Subtype/Form/BBox[0 0 595 842]/Resources<</Font<</F1 5 0 R>>>>"),
         t3(b"0 0 0 0", b"/ToUnicode 8 0 R"),  # F5: empty font box
+        # F6: codes 0..2 with no Unicode. With TEXT_CID_FOR_UNKNOWN_UNICODE
+        # code 0 becomes U+0000, after which PyMuPDF does not end the line.
+        b"<</Type/Font/Subtype/Type3/FontBBox[0 0 750 750]/FontMatrix[0.001 0 0 0.001 0 0]"
+        b"/CharProcs<</zz0 9 0 R/zz1 9 0 R/zz2 9 0 R>>/Encoding<</Type/Encoding/Differences[0/zz0/zz1/zz2]>>"
+        b"/FirstChar 0/LastChar 2/Widths[600 600 600]>>",
     ]
     return raw_pdf(objects)
 
@@ -752,6 +761,46 @@ def gen_long_document():
     return finish(doc)
 
 
+def gen_rich_text_no_appearance():
+    """Form fields and free text annotations that have no appearance stream
+    and need MuPDF's rich text layout to get one. A KNOWN DIFFERENCE: that
+    layout is part of the HTML engine, which zig-mupdf compiles out."""
+    doc = pymupdf.open()
+    page = doc.new_page()
+    page.insert_text((72, 72), "Page text above the fields", fontsize=12)
+    # A read-only rich text field with a rich value (/RV) and no /V.
+    widget = pymupdf.Widget()
+    widget.field_name = "rich"
+    widget.field_type = pymupdf.PDF_WIDGET_TYPE_TEXT
+    widget.field_value = "x"
+    widget.rect = pymupdf.Rect(72, 100, 300, 140)
+    page.add_widget(widget)
+    xref = next(page.widgets()).xref
+    for key, value in (
+        ("AP", "null"),
+        ("V", "null"),
+        ("Ff", str(1 | 1 << 25)),  # ReadOnly, RichText
+        ("DS", "(font: Helvetica 9pt; text-align:center; color:#000000)"),
+        ("RV", '(<body xmlns="http://www.w3.org/1999/xhtml"><p>Rich value line one</p><p>and line two</p></body>)'),
+    ):
+        doc.xref_set_key(xref, key, value)
+    # A free text annotation with a default style string (/DS).
+    annot = page.add_freetext_annot((72, 200, 300, 240), "Free text with a default style", fontsize=10)
+    doc.xref_set_key(annot.xref, "AP", "null")
+    doc.xref_set_key(annot.xref, "DS", "(font: Helvetica 10pt; color:#000000)")
+    data = doc.tobytes(garbage=3, deflate=True, no_new_id=True)
+    doc.close()
+    return data
+
+
+# Documents whose text differs from PyMuPDF for a known reason (see "Known
+# differences" in docs/FEATURE_PARITY.md). `check` reports them without
+# failing, and fails if one of them starts to match.
+KNOWN_DIFFERENCES = {
+    "cjk_not_embedded.pdf": "no CJK fallback font in the build",
+    "rich_text_no_appearance.pdf": "no rich text layout (HTML engine) in the build",
+}
+
 GENERATORS = {
     "columns": gen_columns,
     "paragraphs": gen_paragraphs,
@@ -767,6 +816,7 @@ GENERATORS = {
     "styles": gen_styles,
     "vertical": gen_vertical,
     "cjk_not_embedded": gen_cjk_not_embedded,
+    "rich_text_no_appearance": gen_rich_text_no_appearance,
     "long_document": gen_long_document,
 }
 
@@ -879,37 +929,56 @@ def check(paths, dump_bin, verbose):
     failures = 0
     totals = {v: [0, 0] for v in VARIANTS}
     rows = []
+    notes = []
     zig = {variant: zig_output(paths, variant, dump_bin) for variant in VARIANTS}
     for path in paths:
+        name = os.path.relpath(path, ROOT) if path.startswith(ROOT) else path
+        known = KNOWN_DIFFERENCES.get(os.path.basename(path)) if os.path.dirname(path) == GOLDEN_DIR else None
         cells = []
+        differs = False
         for variant in VARIANTS:
             want = reference(path, variant)
             got = zig[variant][path]
+            if not want and not got:
+                # No page to extract on either side. PyMuPDF refuses to open
+                # a document with an invalid page count, zig-mupdf opens it
+                # with zero pages.
+                cells.append("no pages" if want == got else "no pages*")
+                if want != got and variant == "default":
+                    notes.append(f"* {name}: PyMuPDF: {describe(want)}, zig-mupdf: {describe(got)}")
+                continue
             if want is None or got is None:
-                same = want is None and got is None
-                cells.append("both fail to open" if same else f"MISMATCH (PyMuPDF: {describe(want)}, zig: {describe(got)})")
-                failures += not same
+                cells.append(f"MISMATCH (PyMuPDF: {describe(want)}, zig: {describe(got)})")
+                failures += 1
                 continue
             bad = [n for n in range(max(len(want), len(got))) if n >= len(want) or n >= len(got) or want[n] != got[n]]
+            same = len(want) - len([n for n in bad if n < len(want)])
             totals[variant][0] += len(want)
-            totals[variant][1] += len(want) - len([n for n in bad if n < len(want)])
+            totals[variant][1] += same
+            cells.append(f"{same}/{len(want)}" + (" DIFF" if bad and not known else ""))
             if bad:
-                failures += 1
-                cells.append(f"DIFF on {len(bad)}/{len(want)} pages {bad[:8]}")
+                differs = True
+                failures += not known
                 if verbose:
                     for n in bad[:3]:
                         w = want[n] if n < len(want) else None
                         g = got[n] if n < len(got) else None
-                        print(f"--- {path} page {n} [{variant}]\n  PyMuPDF: {w!r}\n  zig:     {g!r}", file=sys.stderr)
+                        print(f"--- {name} page {n} [{variant}]\n  PyMuPDF: {w!r}\n  zig:     {g!r}", file=sys.stderr)
+        if known:
+            if differs:
+                notes.append(f"known difference, {name}: {known}")
             else:
-                cells.append(f"{len(want)}/{len(want)}")
-        rows.append((os.path.relpath(path, ROOT) if path.startswith(ROOT) else path, cells))
+                failures += 1
+                notes.append(f"FAIL {name} now matches: remove it from KNOWN_DIFFERENCES and from the docs")
+        rows.append((name, cells))
     width = max(len(r[0]) for r in rows)
-    print(f"{'document':<{width}}  " + "  ".join(f"{v:<14}" for v in VARIANTS))
+    print(f"{'document':<{width}}  " + "  ".join(f"{v:<12}" for v in VARIANTS))
     for name, cells in rows:
-        print(f"{name:<{width}}  " + "  ".join(f"{c:<14}" for c in cells))
+        print(f"{name:<{width}}  " + "  ".join(f"{c:<12}" for c in cells))
     for variant, (pages, same) in totals.items():
         print(f"{variant}: {same}/{pages} pages byte-identical")
+    for line in notes:
+        print(line)
     return failures
 
 
