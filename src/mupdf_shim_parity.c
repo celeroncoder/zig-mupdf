@@ -24,6 +24,35 @@
  * Structured text export
  * ============================================ */
 
+fz_stext_page *mupdf_shim_new_stext_page_with_annots(fz_context *ctx, fz_page *page, const fz_stext_options *opts)
+{
+    fz_stext_page *text = NULL;
+    fz_device *dev = NULL;
+
+    fz_var(text);
+    fz_var(dev);
+
+    if (page == NULL) return NULL;
+
+    fz_try(ctx)
+    {
+        text = fz_new_stext_page(ctx, fz_bound_page(ctx, page));
+        dev = fz_new_stext_device(ctx, text, opts);
+        fz_run_page(ctx, page, dev, fz_identity, NULL);
+        fz_close_device(ctx, dev);
+    }
+    fz_always(ctx)
+    {
+        fz_drop_device(ctx, dev);
+    }
+    fz_catch(ctx)
+    {
+        fz_drop_stext_page(ctx, text);
+        text = NULL;
+    }
+    return text;
+}
+
 fz_buffer *mupdf_shim_stext_to_format(fz_context *ctx, fz_stext_page *text, int format, int id)
 {
     fz_buffer *buf = NULL;

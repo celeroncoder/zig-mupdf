@@ -1357,7 +1357,10 @@ pub const Page = struct {
     /// with position, font, and style information.
     pub fn extractText(self: *Self, options: TextOptions) Error!TextPage {
         const c_opts = options.toC();
-        const stext = c.c.mupdf_shim_new_stext_page(self.doc.ctx.ptr, self.ptr, &c_opts);
+        const stext = if (options.annots)
+            c.c.mupdf_shim_new_stext_page_with_annots(self.doc.ctx.ptr, self.ptr, &c_opts)
+        else
+            c.c.mupdf_shim_new_stext_page(self.doc.ctx.ptr, self.ptr, &c_opts);
         if (stext == null) return Error.TextExtractionFailed;
         return TextPage{ .ptr = stext.?, .ctx_ptr = self.doc.ctx.ptr };
     }
@@ -1499,10 +1502,14 @@ pub const TextOptions = struct {
     ignore_actualtext: bool = false,
     /// Only extract text inside this rectangle (PyMuPDF `clip=`).
     clip: ?Rect = null,
+    /// Also extract the text drawn by annotations and form widgets (filled-in
+    /// field values, free-text annotations). PyMuPDF always does this.
+    annots: bool = false,
 
-    /// The flags PyMuPDF uses for `get_text()` by default: this library's
-    /// defaults plus clipping to the visible page area.
-    pub const pymupdf = TextOptions{ .mediabox_clip = true };
+    /// What PyMuPDF's `get_text()` does by default: this library's defaults
+    /// plus clipping to the visible page area and the text of annotations
+    /// and form fields.
+    pub const pymupdf = TextOptions{ .mediabox_clip = true, .annots = true };
 
     fn toC(self: TextOptions) c.c.fz_stext_options {
         var flags: c_int = 0;

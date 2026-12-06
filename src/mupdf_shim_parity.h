@@ -27,6 +27,11 @@
  * Returns NULL on error. Caller drops the buffer. */
 fz_buffer *mupdf_shim_stext_to_format(fz_context *ctx, fz_stext_page *text, int format, int id);
 
+/* Build a structured text page from the page contents plus, unlike
+ * fz_new_stext_page_from_page, its annotations and form widgets (this is what
+ * PyMuPDF's get_text() extracts from). Returns NULL on error. */
+fz_stext_page *mupdf_shim_new_stext_page_with_annots(fz_context *ctx, fz_page *page, const fz_stext_options *opts);
+
 /* Text inside a rectangle as a newly allocated, NUL-terminated UTF-8 string.
  * Returns NULL on error. Free with mupdf_shim_free. */
 char *mupdf_shim_stext_copy_rect(fz_context *ctx, fz_stext_page *text, fz_rect area, int crlf);

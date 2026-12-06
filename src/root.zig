@@ -94,6 +94,28 @@ pub const Widget = @import("document.zig").Widget;
 pub const WidgetType = @import("document.zig").WidgetType;
 pub const WidgetIterator = @import("document.zig").WidgetIterator;
 
+// PyMuPDF-parity additions (see docs/FEATURE_PARITY.md)
+pub const SaveOptions = @import("document.zig").SaveOptions;
+pub const Encryption = @import("document.zig").Encryption;
+pub const Permissions = @import("document.zig").Permissions;
+pub const InsertPdfOptions = @import("document.zig").InsertPdfOptions;
+pub const TocEntry = @import("document.zig").TocEntry;
+pub const Colorspace = @import("document.zig").Colorspace;
+pub const RenderOptions = @import("document.zig").RenderOptions;
+pub const RedactOptions = @import("document.zig").RedactOptions;
+pub const RedactImages = @import("document.zig").RedactImages;
+pub const RedactLineArt = @import("document.zig").RedactLineArt;
+pub const RedactText = @import("document.zig").RedactText;
+pub const TextFormat = @import("document.zig").TextFormat;
+pub const Font = @import("document.zig").Font;
+pub const Word = @import("text_modes.zig").Word;
+pub const WordList = @import("text_modes.zig").WordList;
+pub const Block = @import("text_modes.zig").Block;
+pub const BlockList = @import("text_modes.zig").BlockList;
+pub const Span = @import("text_modes.zig").Span;
+pub const SpanFlags = @import("text_modes.zig").SpanFlags;
+pub const SpanIterator = @import("text_modes.zig").SpanIterator;
+
 // Error handling
 pub const Error = @import("error.zig").Error;
 pub const formatError = @import("error.zig").format;
@@ -114,4 +136,6 @@ test {
     _ = @import("context.zig");
     _ = @import("document.zig");
     _ = @import("error.zig");
+    _ = @import("text_modes.zig");
+    _ = @import("parity_test.zig");
 }
