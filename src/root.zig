@@ -84,6 +84,9 @@ pub const BlockType = @import("document.zig").BlockType;
 pub const ImageInfo = @import("document.zig").ImageInfo;
 pub const Image = @import("document.zig").Image;
 pub const ExtractedImage = @import("document.zig").ExtractedImage;
+pub const PageImageInfo = @import("image_info.zig").PageImageInfo;
+pub const PageImageInfoList = @import("image_info.zig").PageImageInfoList;
+pub const ImageInfoOptions = @import("image_info.zig").ImageInfoOptions;
 pub const Annotation = @import("document.zig").Annotation;
 pub const AnnotationType = @import("document.zig").AnnotationType;
 pub const AnnotationIterator = @import("document.zig").AnnotationIterator;
@@ -145,4 +148,5 @@ test {
     _ = @import("images_test.zig");
     _ = @import("migration_guide_test.zig");
     _ = @import("batch.zig");
+    _ = @import("image_info_test.zig");
 }
