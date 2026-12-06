@@ -151,9 +151,12 @@ pub const Context = struct {
         return Document.open(self, path);
     }
 
-    /// Open a document from memory.
+    /// Open a document from memory without copying it.
     ///
-    /// - `data`: The document data.
+    /// - `data`: The document data. Borrowed: it must stay valid and unmodified
+    ///   until the document and all its pages are deinitialized. See
+    ///   `Document.openFromMemory`; use `Document.openFromMemoryCopy` if the
+    ///   buffer cannot outlive the document.
     /// - `magic`: A hint for the document type (e.g., ".pdf", "application/pdf").
     pub fn openDocumentFromMemory(self: *Self, data: []const u8, magic: []const u8) Error!Document {
         return Document.openFromMemory(self, data, magic);
