@@ -168,6 +168,37 @@ Machine for this section only: Intel Xeon 6975P-C, **2 vCPUs**, Zig 0.15.2 `Rele
 
 **Server.** `POST /text-all` on the example server (2 workers, 2 batch threads) returns all 72 pages in 373–421 ms over HTTP (10 requests), against 72 separate `/text` requests at about 14 ms each (roughly 1 s, serially). Six concurrent `/text-all` requests share the one spare thread: each response reports `threads` 1 or 2, and all six bodies are identical.
 
+## 6. Server document cache and keep-alive (KHU-9)
+
+The example server keeps recently used documents open per worker (cached the second time the same bytes arrive) and keeps each page's extracted text with its document. `/text-all` on a cached document returns the pages it already holds and runs `mupdf.batch` only over the missing span. A/B against `main` at 1a74e7c (MuPDF 1.28.6, fast PNG, `/text-all`), 2026-12-06.
+
+Machine: Intel Xeon 6975P-C, 4 vCPUs, Zig 0.15.2 `ReleaseFast`. Each server is pinned to 2 CPUs (`taskset -c 0,1`, `--workers 2`, so 2 batch threads), and the load generator to the other 2. Clients send `Connection: close` unless marked keep-alive. Base and branch rounds alternate. Each cell is the median of 3 rounds, over all 72 pages of `examples/example.pdf`.
+
+| Scenario | main | doc cache | |
+|---|---:|---:|---:|
+| `/text` same PDF + page, c=1 p50 | 13.8 ms | **1.5 ms** | −89% |
+| `/text` same PDF + page, c=8 req/s (p95) | 139 (56 ms) | **951** (8 ms) | 6.8× |
+| `/text` same PDF, rotating pages, c=8 req/s (p95) | 144 (57 ms) | 329 (41 ms) | 2.3× |
+| `/text` unique PDF per request, c=1 p50 / c=8 req/s | 14.0 ms / 131.5 | 14.1 ms / 131.2 | parity |
+| `/text` keep-alive client, c=8 req/s | 137 | 1,032 | |
+| `/render` 2× PNG, c=1 p50 | 35.7 ms | 28.6 ms | −20% |
+| `/render` 2× PNG, c=8 req/s (p95) | 51.4 (142 ms) | 64.0 (116 ms) | 1.25× |
+| `/render` 2× JPEG q85, c=1 p50 | 101.1 ms | 91.7 ms | −9% |
+| `/text-all` same PDF, c=1 p50 | 374 ms | **2.1 ms** | |
+| `/text-all` same PDF, c=4 req/s | 2.7 | 342 | |
+| `/text-all` unique PDF per request, c=1 p50 / c=4 req/s | 375 ms / 2.7 | 369 ms / 2.7 | parity |
+
+* **Repeat documents** skip the open (about 2.5 ms of xref repair for this file) and keep their fonts and images in the store, which is where the `/render` gain comes from. Repeat pages also skip text extraction.
+* **`/text-all` on a repeat document** is served from the page-text cache: from the third request on, no page is extracted again and no batch thread is used (`threads` is 0 in the response). The first request is a plain batch. The second admits the document and fills the text cache. A document that `/text` already cached runs the batch only over the pages still missing.
+* **Unique uploads cost only the hash** (XxHash3, about 20 µs for 1.3 MB): they are never copied or cached, so first-touch `/text` and `/text-all` match `main`. The per-round spread of unique `/text-all` at c=4 (p50 1.13–1.35 s on both builds) comes from the two requests competing for the one spare batch thread.
+* **Keep-alive** helps only clients that reuse connections. `main` closes after every response, so its keep-alive row equals its close row.
+* **What the cache cannot help:** traffic where every upload is new. Gains on repeat documents depend on the same bytes reaching the same worker again. With N workers, a document is cached separately on each one.
+
+**Correctness and memory.**
+* **Request mixups:** 48 one-page PDFs with unique tokens, 40 requests each (1,920 in total), shuffled at c=8 over keep-alive and close connections. Each request goes to `/text`, `/search`, `/text-all` or `/render`, and `/render` PNGs are compared with an uncached render of the same token. 0 mismatches.
+* **Differential check:** all 13 `tests/fixtures/*.pdf` plus 30 byte-mutated copies of `multipage.pdf`, each sent 3× through `/info`, `/text` (pages 0 and 1), `/search`, `/render` (`png`, `jpeg`, `png-small`) and `/text-all` (all pages, `1..3`, from page 9). That is 1,290 responses, byte-identical between `main` and the branch, ignoring `/text-all`'s `threads` value. Status codes match too.
+* **2-minute soak at c=8:** 40% `/text` on rotating pages, 20% unique `/text`, 15% `/render` (PNG and JPEG), 15% repeat `/text-all`, 10% unique `/text-all`. 0 errors on both builds. `main` served 1,715 requests with a peak RSS of 63 MB. The branch served 9,924 with a peak of 77 MB, and RSS was flat (first-quarter max 75.7 MB, last-quarter max 73.2 MB).
+
 ## How to reproduce
 
 ```bash
@@ -191,4 +222,10 @@ python3 -m venv /tmp/venv && /tmp/venv/bin/pip install -r benchmarks/requirement
 
 # 5. whole-document batch (runs zig-out/bin/mupdf-batch-bench; PyMuPDF rows are skipped if it is not installed)
 /tmp/venv/bin/python benchmarks/batch_benchmark.py -n 15 --json /tmp/batch.json
+
+# 6. document cache: run each build pinned to 2 CPUs, the load generator on the others, then compare
+taskset -c 0,1 ./zig-out/bin/mupdf-server 8080 --workers 2 &
+taskset -c 2,3 /tmp/venv/bin/python benchmarks/loadgen.py http://127.0.0.1:8080 /text -c 1,8 -n 256 -f page=0
+taskset -c 2,3 /tmp/venv/bin/python benchmarks/loadgen.py http://127.0.0.1:8080 /text-all -c 1,4 -n 24
+taskset -c 2,3 /tmp/venv/bin/python benchmarks/loadgen.py http://127.0.0.1:8080 /render -c 1,8 -n 64 -f page=0 -f scale=2
 ```

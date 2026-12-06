@@ -12,11 +12,11 @@
 | Phase 5: PDF Manipulation | **Complete** | included in total |
 | Phase 6: Annotations & Links | **Complete** | included in total |
 | Phase 7: Advanced Features (TOC, forms) | **Complete** | included in total |
-| Phase 8: PDF Processing Server | **Partial**: `/health`, `/info`, `/text`, `/search`, `/render` done (multi-threaded, hardened); `/merge`, `/split` not implemented | - |
+| Phase 8: PDF Processing Server | **Partial**: `/health`, `/info`, `/text`, `/text-all`, `/search`, `/render` done (multi-threaded, hardened, per-worker document cache, keep-alive); `/merge`, `/split` not implemented | 14 (server) |
 | Verification hardening (see `VERIFICATION.md`) | **Complete** | 10 new |
 | PyMuPDF parity (see `docs/FEATURE_PARITY.md`, `docs/MIGRATION.md`) | **Partial**: text modes, render options, merge/page editing, save to memory + encryption, TOC writing, redaction, form filling done; content creation, tables, OCR and more still missing | 25 new |
 
-**Total tests passing: 153** (`zig build test --summary all`)
+**Total tests passing: 167** (`zig build test --summary all`: 153 library + 14 server)
 
 ---
 
@@ -174,6 +174,6 @@ zig-mupdf/
 
 ```bash
 zig build          # Build the library
-zig build test     # Run all tests (153 tests)
+zig build test     # Run all tests (167 tests)
 zig build run-pdf-info -- path/to/file.pdf  # Run example
 ```

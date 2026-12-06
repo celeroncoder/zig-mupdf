@@ -24,7 +24,7 @@ High-performance PDF processing library for Zig, wrapping the [MuPDF](https://mu
 ```bash
 git clone --recurse-submodules https://github.com/celeroncoder/zig-mupdf.git
 cd zig-mupdf
-zig build test          # Run 153 tests
+zig build test          # Run 167 tests
 zig build run -- examples/example.pdf   # Run pdf-info example
 ```
 
@@ -171,18 +171,22 @@ zig build run-server -Doptimize=ReleaseFast -- 8080 --workers 4
 
 The main thread reads requests with a non-blocking `poll()` loop and hands only complete requests to a fixed pool of worker threads. Each worker has its own MuPDF context. Idle or slow clients never occupy a worker.
 
+Each worker also keeps recently used documents open, keyed by their bytes (a hit needs an equal hash *and* equal bytes). A document is cached the second time its bytes arrive at that worker, so a repeat upload skips parsing and xref repair on every endpoint, including `/render` in any format. `/text` and `/text-all` share the cached text of each page: `/text-all` on a cached document returns the pages it already holds and runs the parallel batch only over the pages still missing. The batch threads read the request's bytes on their own contexts and never touch the cache. One-off uploads are opened and dropped as before. HTTP/1.1 connections are kept alive unless the client sends `Connection: close`.
+
 | Flag | Default | Meaning |
 |---|---|---|
 | `[port]` | `8080` | TCP port (positional) |
 | `--workers N`, `-w N` | CPU count | Worker threads |
 | `--queue N` | `1024` | Complete requests waiting for a worker; `503` beyond |
-| `--max-connections N` | `1024` | Connections being read at once; `503` beyond |
+| `--max-connections N` | `1024` | Connections being read or idle in keep-alive at once; `503` beyond |
 | `--read-timeout-ms N` | `10000` | Request head must arrive within N ms of accept; body must progress every N ms (`408`). Also `SO_RCVTIMEO` |
 | `--write-timeout-ms N` | `10000` | `SO_SNDTIMEO` for responses |
 | `--max-header-bytes N` | `16384` | Request line + headers limit (`431`) |
 | `--max-body-bytes N` | `52428800` | `Content-Length` limit (`413`) |
 | `--store-mb N` | `256` | Total MuPDF resource store budget, split across workers |
 | `--batch-threads N` | CPU count | Threads one `/text-all` request may use, including its worker. The extra threads are one server-wide budget shared by all concurrent `/text-all` requests |
+| `--doc-cache N` | `64` | Per-worker document cache budget in MiB (`0` disables it) |
+| `--doc-cache-entries N` | `8` | Max documents cached per worker |
 | `--shared-store` | off | Clone all worker contexts from one `initThreadSafe()` base (shared store and caches) instead of independent contexts |
 
 Malformed requests get `400` (bad or conflicting `Content-Length`, or a body shorter than `Content-Length`). Chunked uploads get `411`. PDFs with a broken page tree get `422`.
@@ -198,6 +202,7 @@ curl -X POST -F "file=@doc.pdf" -F "page=0" http://localhost:8080/text
 curl -X POST -F "file=@doc.pdf" http://localhost:8080/text-all
 # -> {"page_count":72,"start":0,"end":72,"threads":2,"failed":0,"pages":[{"page":0,"text":"..."}, ...]}
 #    a page that fails is {"page":N,"error":"..."}; the other pages are still returned
+#    "threads" is 0 when every page came from the worker's document cache
 
 # Search
 curl -X POST -F "file=@doc.pdf" -F "page=0" -F "query=hello" http://localhost:8080/search
