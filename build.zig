@@ -912,6 +912,10 @@ pub fn build(b: *std.Build) void {
     const run_server_step = b.step("run-server", "Run the zig-mupdf HTTP server");
     run_server_step.dependOn(&run_server.step);
 
+    // Server-internal unit tests (document cache, HTTP parsing) under `zig build test`.
+    const server_tests = b.addTest(.{ .root_module = server_module });
+    test_step.dependOn(&b.addRunArtifact(server_tests).step);
+
     // ============================================
     // Fuzz loop executable
     // ============================================
