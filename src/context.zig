@@ -40,6 +40,7 @@
 const std = @import("std");
 const c = @import("c.zig");
 const Error = @import("error.zig").Error;
+const cancel = @import("cancel.zig");
 
 /// MuPDF Context wrapper.
 ///
@@ -130,7 +131,29 @@ pub const Context = struct {
         if (cloned == null) {
             return Error.ContextCreationFailed;
         }
+        // MuPDF copies the user pointer, which holds the cancel token. A
+        // token serves one context at a time, so the clone starts without.
+        c.c.mupdf_shim_set_cancel(cloned, null);
         return Self{ .ptr = cloned.? };
+    }
+
+    /// Attach a cancellation token to this context, or detach it with null.
+    ///
+    /// While attached, every page operation on this context (text
+    /// extraction, search, rendering, `hasDrawings`, `countDrawings`,
+    /// `getImageInfo`, `countImages`, ...) stops with `error.Aborted` or
+    /// `error.Timeout` once the token fires; see `CancelToken` for what MuPDF
+    /// can and cannot interrupt. `token` must stay at the same address until
+    /// it is detached or the context is deinitialized, and serves one context
+    /// at a time. This uses MuPDF's context user pointer
+    /// (`fz_set_user_context`), which is therefore not available to callers.
+    pub fn setCancelToken(self: *Self, token: ?*cancel.CancelToken) void {
+        c.c.mupdf_shim_set_cancel(self.ptr, if (token) |t| &t.raw else null);
+    }
+
+    /// The token attached with `setCancelToken`, if any.
+    pub fn cancelToken(self: *Self) ?*cancel.CancelToken {
+        return cancel.current(self.ptr);
     }
 
     /// Get the raw MuPDF context pointer.

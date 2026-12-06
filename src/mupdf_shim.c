@@ -10,6 +10,8 @@
 #include "mupdf/fitz.h"
 #include "mupdf/pdf.h"
 
+#include "mupdf_shim_cancel.h"
+
 /* Must match mupdf_shim.h */
 #define MUPDF_SHIM_METADATA_ERROR (-2)
 
@@ -124,6 +126,42 @@ fz_document *mupdf_shim_open_document_with_shared_buffer(fz_context *ctx, const 
     fz_always(ctx)
     {
         fz_drop_buffer(ctx, buf); /* doc keeps its own reference */
+    }
+    fz_catch(ctx)
+    {
+        doc = NULL;
+    }
+    return doc;
+}
+
+fz_document *mupdf_shim_open_document_strict(fz_context *ctx, const char *magic, const unsigned char *data, size_t len, int copy)
+{
+    fz_document *doc = NULL;
+    fz_buffer *buf = NULL;
+    fz_stream *stm = NULL;
+
+    fz_var(doc);
+    fz_var(buf);
+    fz_var(stm);
+
+    fz_try(ctx)
+    {
+        /* Without a stream MuPDF can only go by the declared type. Every
+         * fz_open_document*() call instead asks each handler to recognise the
+         * content first and lets any match outrank the declared type. */
+        const fz_document_handler *handler = fz_recognize_document(ctx, magic);
+        if (handler == NULL)
+            fz_throw(ctx, FZ_ERROR_UNSUPPORTED, "cannot find document handler for file type: '%s'", magic);
+
+        buf = copy ? fz_new_buffer_from_copied_data(ctx, data, len)
+                   : fz_new_buffer_from_shared_data(ctx, data, len);
+        stm = fz_open_buffer(ctx, buf);
+        doc = handler->open(ctx, handler, stm, NULL, NULL, NULL);
+    }
+    fz_always(ctx)
+    {
+        fz_drop_stream(ctx, stm); /* doc keeps its own references */
+        fz_drop_buffer(ctx, buf);
     }
     fz_catch(ctx)
     {
@@ -265,12 +303,34 @@ int mupdf_shim_bound_page(fz_context *ctx, fz_page *page, fz_rect *out)
 fz_pixmap *mupdf_shim_new_pixmap_from_page(fz_context *ctx, fz_page *page, fz_matrix ctm, fz_colorspace *cs, int alpha)
 {
     fz_pixmap *pixmap = NULL;
+    fz_device *dev = NULL;
+
+    fz_var(pixmap);
+    fz_var(dev);
+
+    /* fz_new_pixmap_from_page(), spelled out so the run can take the
+     * context's cancel cookie. */
     fz_try(ctx)
     {
-        pixmap = fz_new_pixmap_from_page(ctx, page, ctm, cs, alpha);
+        fz_irect bbox = fz_round_rect(fz_transform_rect(fz_bound_page(ctx, page), ctm));
+
+        pixmap = fz_new_pixmap_with_bbox(ctx, cs, bbox, NULL, alpha);
+        if (alpha)
+            fz_clear_pixmap(ctx, pixmap);
+        else
+            fz_clear_pixmap_with_value(ctx, pixmap, 0xFF);
+
+        dev = fz_new_draw_device(ctx, ctm, pixmap);
+        mupdf_shim_run_page(ctx, page, dev, fz_identity);
+        fz_close_device(ctx, dev);
+    }
+    fz_always(ctx)
+    {
+        fz_drop_device(ctx, dev);
     }
     fz_catch(ctx)
     {
+        fz_drop_pixmap(ctx, pixmap);
         pixmap = NULL;
     }
     return pixmap;
@@ -323,12 +383,19 @@ fz_link *mupdf_shim_load_links(fz_context *ctx, fz_page *page)
 fz_stext_page *mupdf_shim_new_stext_page(fz_context *ctx, fz_page *page, const fz_stext_options *opts)
 {
     fz_stext_page *stext = NULL;
+    fz_var(stext);
+
     fz_try(ctx)
     {
-        stext = fz_new_stext_page_from_page(ctx, page, opts);
+        /* MuPDF returns normally, with a partial page, from a run its cookie
+         * stopped: never hand that out as the page's text. */
+        mupdf_shim_throw_if_cancelled(ctx);
+        stext = fz_new_stext_page_from_page_with_cookie(ctx, page, opts, mupdf_shim_cookie(ctx));
+        mupdf_shim_throw_if_cancelled(ctx);
     }
     fz_catch(ctx)
     {
+        fz_drop_stext_page(ctx, stext);
         stext = NULL;
     }
     return stext;
@@ -351,9 +418,25 @@ fz_buffer *mupdf_shim_stext_to_buffer(fz_context *ctx, fz_stext_page *text)
 int mupdf_shim_search_page(fz_context *ctx, fz_page *page, const char *needle, int *hit_mark, fz_quad *hit_bbox, int hit_max)
 {
     int count = -1;
+    fz_stext_page *text = NULL;
+
+    fz_var(count);
+    fz_var(text);
+
+    /* fz_search_page(), spelled out so the page run can take the context's
+     * cancel cookie. */
     fz_try(ctx)
     {
-        count = fz_search_page(ctx, page, needle, hit_mark, hit_bbox, hit_max);
+        fz_stext_options opts = { FZ_STEXT_DEHYPHENATE };
+
+        mupdf_shim_throw_if_cancelled(ctx);
+        text = fz_new_stext_page_from_page_with_cookie(ctx, page, &opts, mupdf_shim_cookie(ctx));
+        mupdf_shim_throw_if_cancelled(ctx);
+        count = fz_search_stext_page(ctx, text, needle, hit_mark, hit_bbox, hit_max);
+    }
+    fz_always(ctx)
+    {
+        fz_drop_stext_page(ctx, text);
     }
     fz_catch(ctx)
     {

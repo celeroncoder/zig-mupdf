@@ -14,6 +14,7 @@
 const std = @import("std");
 const c = @import("c.zig");
 const Error = @import("error.zig").Error;
+const cancel = @import("cancel.zig");
 const document = @import("document.zig");
 const Page = document.Page;
 const Rect = document.Rect;
@@ -87,7 +88,7 @@ pub fn getImageInfo(page: *Page, allocator: std.mem.Allocator, options: ImageInf
 
     var raw: [*c]c.c.mupdf_shim_drawn_image = null;
     const n = c.c.mupdf_shim_page_drawn_images(ctx, page.ptr, @intFromBool(hashes), &raw);
-    if (n < 0) return Error.TextExtractionFailed;
+    if (n < 0) return cancel.errorOr(ctx, Error.TextExtractionFailed);
     defer c.c.mupdf_shim_drop_drawn_images(ctx, raw, n);
     const count: usize = @intCast(n);
     if (count == 0) return .{ .items = &.{}, .allocator = allocator };
@@ -120,7 +121,11 @@ pub fn getImageInfo(page: *Page, allocator: std.mem.Allocator, options: ImageInf
         filled += 1;
     }
 
-    if (xrefs and count > 0) try assignXrefs(page, pdf_page.?, items);
+    // Decodes every image on the page, one uninterruptible step each.
+    if (xrefs and count > 0) {
+        try cancel.check(ctx);
+        try assignXrefs(page, pdf_page.?, items);
+    }
 
     return .{ .items = items, .allocator = allocator };
 }
@@ -152,6 +157,6 @@ fn assignXrefs(page: *Page, pdf_page: *c.c.pdf_page, items: []PageImageInfo) Err
 /// See `Page.countImages`.
 pub fn countImages(page: *Page) Error!usize {
     const n = c.c.mupdf_shim_page_count_drawn_images(page.doc.ctx.ptr, page.ptr);
-    if (n < 0) return Error.MupdfError;
+    if (n < 0) return cancel.errorOr(page.doc.ctx.ptr, Error.MupdfError);
     return @intCast(n);
 }

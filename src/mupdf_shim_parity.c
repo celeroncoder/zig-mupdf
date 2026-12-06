@@ -9,6 +9,8 @@
 #include "mupdf/fitz.h"
 #include "mupdf/pdf.h"
 
+#include "mupdf_shim_cancel.h"
+
 #include <string.h>
 #include <limits.h>
 #include <float.h>
@@ -39,7 +41,7 @@ fz_stext_page *mupdf_shim_new_stext_page_with_annots(fz_context *ctx, fz_page *p
     {
         text = fz_new_stext_page(ctx, fz_bound_page(ctx, page));
         dev = fz_new_stext_device(ctx, text, opts);
-        fz_run_page(ctx, page, dev, fz_identity, NULL);
+        mupdf_shim_run_page(ctx, page, dev, fz_identity);
         fz_close_device(ctx, dev);
     }
     fz_always(ctx)
@@ -98,9 +100,9 @@ fz_stext_page *mupdf_shim_new_stext_page_unrotated(fz_context *ctx, fz_page *pag
         text = fz_new_stext_page(ctx, fz_bound_page(ctx, page));
         dev = fz_new_stext_device(ctx, text, opts);
         if (annots)
-            fz_run_page(ctx, page, dev, fz_identity, NULL);
+            mupdf_shim_run_page(ctx, page, dev, fz_identity);
         else
-            fz_run_page_contents(ctx, page, dev, fz_identity, NULL);
+            mupdf_shim_run_page_contents(ctx, page, dev, fz_identity);
         fz_close_device(ctx, dev);
     }
     fz_always(ctx)
@@ -352,9 +354,9 @@ fz_pixmap *mupdf_shim_render_page(fz_context *ctx, fz_page *page, fz_matrix ctm,
 
         dev = fz_new_draw_device(ctx, ctm, pix);
         if (annots)
-            fz_run_page(ctx, page, dev, fz_identity, NULL);
+            mupdf_shim_run_page(ctx, page, dev, fz_identity);
         else
-            fz_run_page_contents(ctx, page, dev, fz_identity, NULL);
+            mupdf_shim_run_page_contents(ctx, page, dev, fz_identity);
         fz_close_device(ctx, dev);
     }
     fz_always(ctx)

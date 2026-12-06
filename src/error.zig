@@ -54,6 +54,12 @@ pub const Error = error{
 
     /// Failed to search text.
     SearchFailed,
+
+    /// The operation was stopped by `CancelToken.cancel()`.
+    Aborted,
+
+    /// The operation was stopped because its deadline expired (`Watchdog`).
+    Timeout,
 };
 
 /// Convert a MuPDF error code to a Zig error.
@@ -85,6 +91,8 @@ pub fn format(err: Error) []const u8 {
         Error.NotAPdf => "Document is not a PDF",
         Error.SaveFailed => "Failed to save document",
         Error.SearchFailed => "Failed to search text",
+        Error.Aborted => "Operation cancelled",
+        Error.Timeout => "Processing deadline exceeded",
     };
 }
 
@@ -110,6 +118,8 @@ test "format returns correct message for all errors" {
     try std.testing.expect(format(Error.NotAPdf).len > 0);
     try std.testing.expect(format(Error.SaveFailed).len > 0);
     try std.testing.expect(format(Error.SearchFailed).len > 0);
+    try std.testing.expect(format(Error.Aborted).len > 0);
+    try std.testing.expect(format(Error.Timeout).len > 0);
 }
 
 test "format messages are unique" {
@@ -131,6 +141,8 @@ test "format messages are unique" {
         format(Error.NotAPdf),
         format(Error.SaveFailed),
         format(Error.SearchFailed),
+        format(Error.Aborted),
+        format(Error.Timeout),
     };
 
     // Check that no two messages are the same

@@ -67,6 +67,13 @@ fz_document *mupdf_shim_open_document_with_buffer(fz_context *ctx, const char *m
  * (and every page loaded from it) has been dropped. */
 fz_document *mupdf_shim_open_document_with_shared_buffer(fz_context *ctx, const char *magic, const unsigned char *data, size_t len);
 
+/* Safely open a document from memory with the handler of the declared type
+ * only (`magic`: MIME type or extension), never one picked from the content.
+ * Returns NULL if no handler claims `magic` or that handler cannot open the
+ * bytes. `copy` != 0 takes a private copy; otherwise `data` is borrowed as
+ * for mupdf_shim_open_document_with_shared_buffer. */
+fz_document *mupdf_shim_open_document_strict(fz_context *ctx, const char *magic, const unsigned char *data, size_t len, int copy);
+
 /* Safely register all compiled-in document handlers - returns 0 on success, -1 on error */
 int mupdf_shim_register_document_handlers(fz_context *ctx);
 
