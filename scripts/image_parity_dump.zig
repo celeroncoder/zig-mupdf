@@ -49,13 +49,8 @@ pub fn main() !void {
             continue;
         };
         defer doc.deinit();
-        // needsPassword() after authenticate() would discard the key, so
-        // only one of the two is called.
-        const locked = if (std.posix.getenv("IMAGE_PARITY_PASSWORD")) |pw|
-            !(doc.authenticate(pw) catch false)
-        else
-            doc.needsPassword() catch true;
-        if (locked) {
+        if (std.posix.getenv("IMAGE_PARITY_PASSWORD")) |pw| _ = doc.authenticate(pw) catch false;
+        if (doc.isEncrypted()) {
             try out.writeAll(",\"encrypted\":true}\n");
             continue;
         }

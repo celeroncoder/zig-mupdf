@@ -277,8 +277,8 @@ test "extractImage on an authenticated encrypted document returns the decrypted 
     defer doc.deinit();
     try testing.expect(try doc.needsPassword());
     try testing.expect(try doc.authenticate("u"));
-    // Do not call needsPassword() from here on: MuPDF retries the empty
-    // password, which discards the key.
+    // Asking again must not discard the key (KHU-26).
+    try testing.expect(try doc.needsPassword());
     for ([_]i32{ 1, 3, 4, 7 }) |xref| {
         var want = try plain.extractImage(testing.allocator, xref);
         defer want.deinit(testing.allocator);

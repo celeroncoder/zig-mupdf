@@ -90,8 +90,8 @@ Ranked by how often they stop a migration:
 | Input formats: PDF, XPS, SVG, CBZ, images | same | SUPPORTED | See README "Supported formats". |
 | Input formats: EPUB, MOBI, FB2, HTML, TXT, Office | - | MISSING | Compiled out of the bundled MuPDF. |
 | `doc.close()` | `doc.deinit()` | SUPPORTED | |
-| `doc.needs_pass`, `doc.authenticate(pw)` | `doc.needsPassword()`, `doc.authenticate(pw)` | PARTIAL | `authenticate` returns a bool, not PyMuPDF's 1/2/4/6 code saying whether the user or owner password matched. |
-| `doc.is_encrypted` | `doc.isEncrypted()` | SUPPORTED | Reports whether the file is encrypted at all; PyMuPDF's flag flips to False after authentication. |
+| `doc.needs_pass`, `doc.authenticate(pw)` | `doc.needsPassword()`, `doc.authenticate(pw)` | PARTIAL | `authenticate` returns a bool, not PyMuPDF's 1/2/4/6 code saying whether the user or owner password matched. `needsPassword()` stays true after `authenticate`, like `needs_pass`, but it is safe to call at any time: PyMuPDF's `needs_pass` after `authenticate` retries the empty password and breaks decryption. A failed `authenticate` after a successful one keeps the document unlocked. |
+| `doc.is_encrypted` | `doc.isEncrypted()` | SUPPORTED | Same meaning: true while the document still needs a password, false after `authenticate`. `doc.hasEncryption()` tells whether the file is encrypted at all (even with an empty user password). |
 | `doc.permissions` | `doc.permissions()` | SUPPORTED | Returns a struct of bools; `Permissions.toBits()` gives the PyMuPDF integer's permission bits. |
 | `doc.save(path, garbage=, deflate=, clean=, linear=, pretty=, ascii=, expand=, use_objstms=, ...)` | `doc.save(path, SaveOptions)` | SUPPORTED | |
 | `doc.save(encryption=, owner_pw=, user_pw=, permissions=)` | `SaveOptions.encryption`, `.owner_password`, `.user_password`, `.permissions` | SUPPORTED | RC4-40/128, AES-128/256, decrypt with `.none`. |

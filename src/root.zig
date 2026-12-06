@@ -147,6 +147,7 @@ test {
     _ = @import("pymupdf_text_test.zig");
     _ = @import("drawings_test.zig");
     _ = @import("images_test.zig");
+    _ = @import("password_test.zig");
     _ = @import("migration_guide_test.zig");
     _ = @import("batch.zig");
     _ = @import("image_info_test.zig");

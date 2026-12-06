@@ -25,7 +25,7 @@ High-performance PDF processing library for Zig, wrapping the [MuPDF](https://mu
 ```bash
 git clone --recurse-submodules https://github.com/celeroncoder/zig-mupdf.git
 cd zig-mupdf
-zig build test          # Run 209 tests
+zig build test          # Run 215 tests
 zig build run -- examples/example.pdf   # Run pdf-info example
 ```
 
@@ -259,14 +259,15 @@ doc.getMetadata(key, allocator)             // Single metadata value
 doc.getAllMetadata(allocator)                // All metadata
 doc.save(path, options)                     // Save with options (garbage, clean, encryption, ...)
 doc.saveToMemory(allocator, options)        // Save to a byte slice
-doc.isEncrypted() / doc.permissions()       // Security state
+doc.isEncrypted() / doc.permissions()       // Still locked? (PyMuPDF is_encrypted) / permissions
+doc.hasEncryption()                         // File is encrypted at all
 doc.insertPdf(&src, options)                // Merge a page range from another PDF
 doc.newPage(at, width, height)              // Blank page
 doc.copyPage(n, to) / doc.movePage(n, to)   // Duplicate / reorder
 doc.deletePage(n) / doc.rearrangePages(order)
 doc.loadOutline() / doc.setToc(entries, allocator)  // Read / write bookmarks
 doc.isPdf()                                 // Document properties
-doc.needsPassword() / doc.authenticate(pw)  // Error!bool
+doc.needsPassword() / doc.authenticate(pw)  // Error!bool; needsPassword() is safe after authenticate
 ```
 
 > **`openFromMemory` borrows your buffer.** It no longer copies `data` (that copy cost 1 ms on a 6.9 MB file and 22 ms on a 50 MB one). The slice must stay valid and unmodified until the `Document` **and every `Page` loaded from it** are deinitialized, because MuPDF reads objects lazily. The usual pattern is already safe, since defers run in reverse order:
