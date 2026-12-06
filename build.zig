@@ -1,5 +1,9 @@
 const std = @import("std");
 
+// Defaults of -Dcjk-fonts and -Dhtml, see docs/BUILD_OPTIONS.md.
+const default_cjk_fonts = false;
+const default_html = false;
+
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
@@ -10,6 +14,27 @@ pub fn build(b: *std.Build) void {
     // ordinary input. So UBSan is off for the vendored C code by default; Zig
     // code keeps its safety checks. `-Dsanitize-mupdf=true` turns it back on.
     const sanitize_mupdf = b.option(bool, "sanitize-mupdf", "Compile vendored MuPDF C code with UBSan (default: false)") orelse false;
+
+    // Two parts of MuPDF that PyMuPDF ships and that change what text comes
+    // out of some documents. docs/BUILD_OPTIONS.md has the measured cost of
+    // each and the reasoning behind the defaults.
+    //
+    // cjk-fonts: bundle Droid Sans Fallback, the CJK font PyMuPDF bundles
+    // (its TOFU_CJK_EXT build). Without it a CJK font that is not embedded in
+    // the document cannot be loaded and its text is extracted as wrong
+    // characters.
+    //
+    // html: MuPDF's HTML layout engine with HarfBuzz shaping, the Charis SIL
+    // fonts and the hyphenation patterns. It opens EPUB, MOBI, FB2, HTML/XHTML,
+    // TXT and Office documents, and gives rich-text form fields and
+    // annotations without an appearance stream the appearance PyMuPDF gives
+    // them.
+    const cjk_fonts = b.option(bool, "cjk-fonts", "Bundle the Droid Sans Fallback CJK font, as PyMuPDF does (default: " ++ (if (default_cjk_fonts) "true" else "false") ++ ")") orelse default_cjk_fonts;
+    const html = b.option(bool, "html", "Build MuPDF's HTML engine: EPUB/MOBI/FB2/HTML/TXT/Office input and rich text in forms (default: " ++ (if (default_html) "true" else "false") ++ ")") orelse default_html;
+
+    const build_options = b.addOptions();
+    build_options.addOption(bool, "cjk_fonts", cjk_fonts);
+    build_options.addOption(bool, "html", html);
 
     // Path to vendored MuPDF
     const mupdf_path: std.Build.LazyPath = b.path(".context/mupdf");
@@ -415,11 +440,9 @@ pub fn build(b: *std.Build) void {
 
     // ============================================
     // MuPDF Core C flags
-    // Note: TOFU flags disable embedded fonts to avoid needing generated font symbols.
-    // FZ_ENABLE_* flags disable optional format support that requires HarfBuzz or other deps.
-    // This is a temporary measure - we can enable these features later with proper deps.
     // ============================================
-    const mupdf_cflags: []const []const u8 = &.{
+    var mupdf_cflags_list = std.ArrayListUnmanaged([]const u8){};
+    mupdf_cflags_list.appendSlice(b.allocator, &.{
         "-fno-strict-aliasing",
         "-fPIC",
         "-DNDEBUG",
@@ -427,32 +450,47 @@ pub fn build(b: *std.Build) void {
         "-DMEMENTO_MUPDF_HACKS",
         "-DHAVE_LCMS2MT",
         "-DLCMS2MT_PREFIX=lcms2mt_",
-        // Disable embedded fonts except Base14.
-        // TOFU: skip non-CJK noto fonts. TOFU_CJK: skip CJK fonts.
-        // Base14 fonts (Helvetica, Courier, Times, etc.) are included via
-        // generated C files from URW CFF fonts in generated/fonts/.
-        "-DTOFU",
-        "-DTOFU_CJK",
-        // Disable features that require HarfBuzz text shaping
-        "-DFZ_ENABLE_HTML=0",
-        "-DFZ_ENABLE_EPUB=0",
-        "-DFZ_ENABLE_MOBI=0",
-        "-DFZ_ENABLE_FB2=0",
-        "-DFZ_ENABLE_TXT=0",
+        // Markdown input needs cmark-gfm, which is not vendored.
         "-DFZ_ENABLE_MD=0",
-        "-DFZ_ENABLE_OFFICE=0",
-        // Hyphenation dictionaries are only used by the (disabled) HTML engine
-        "-DFZ_ENABLE_HYPHEN=0",
         // Disable OCR (requires Tesseract/Leptonica)
         "-DFZ_ENABLE_OCR=0",
         // Disable JavaScript (we can enable MuJS later if needed)
         "-DFZ_ENABLE_JS=0",
-    };
+    }) catch @panic("OOM");
+    // Built-in fonts. The Base14 fonts (Helvetica, Courier, Times, ...) are
+    // always there, from the generated C files in generated/fonts/. The Noto
+    // fallback fonts for other scripts are never built in (TOFU_NOTO).
+    mupdf_cflags_list.appendSlice(b.allocator, if (html) &.{
+        // Keeps Charis SIL, the default font of the HTML engine.
+        "-DTOFU_NOTO",
+    } else &.{
+        // Base14 only.
+        "-DTOFU",
+    }) catch @panic("OOM");
+    mupdf_cflags_list.append(b.allocator, if (cjk_fonts)
+        // Droid Sans Fallback without the larger "Full" and Source Han
+        // fonts: the configuration PyMuPDF builds.
+        "-DTOFU_CJK_EXT"
+    else
+        "-DTOFU_CJK") catch @panic("OOM");
+    if (!html) {
+        // Everything that needs the HTML engine (and with it HarfBuzz).
+        mupdf_cflags_list.appendSlice(b.allocator, &.{
+            "-DFZ_ENABLE_HTML=0",
+            "-DFZ_ENABLE_EPUB=0",
+            "-DFZ_ENABLE_MOBI=0",
+            "-DFZ_ENABLE_FB2=0",
+            "-DFZ_ENABLE_TXT=0",
+            "-DFZ_ENABLE_OFFICE=0",
+            "-DFZ_ENABLE_HYPHEN=0",
+        }) catch @panic("OOM");
+    }
+    const mupdf_cflags: []const []const u8 = mupdf_cflags_list.items;
 
     // ============================================
     // MuPDF Core - FITZ sources
     // Note: Some files excluded that require optional dependencies:
-    // - harfbuzz.c (requires HarfBuzz C++ library - will add later)
+    // - harfbuzz.c (added below with -Dhtml)
     // - leptonica-wrap.c (requires Leptonica for OCR)
     // - ocr-device.c (requires Tesseract for OCR)
     // ============================================
@@ -736,28 +774,165 @@ pub fn build(b: *std.Build) void {
     });
 
     // ============================================
-    // MuPDF HTML sources - DISABLED (requires HarfBuzz)
-    // Enable when we add HarfBuzz support
+    // HTML engine (-Dhtml): layout, the formats built on it, HarfBuzz
     // ============================================
-    // mupdf_c_module.addCSourceFiles(.{
-    //     .root = mupdf_path,
-    //     .files = &.{
-    //         "source/html/css-apply.c",
-    //         "source/html/css-parse.c",
-    //         "source/html/epub-doc.c",
-    //         "source/html/html-doc.c",
-    //         "source/html/html-font.c",
-    //         "source/html/html-layout.c",
-    //         "source/html/html-outline.c",
-    //         "source/html/html-parse.c",
-    //         "source/html/mobi.c",
-    //         "source/html/office.c",
-    //         "source/html/story-writer.c",
-    //         "source/html/txt.c",
-    //         "source/html/xml-dom.c",
-    //     },
-    //     .flags = mupdf_cflags,
-    // });
+    if (html) {
+        mupdf_c_module.addCSourceFiles(.{
+            .root = mupdf_path,
+            .files = &.{
+                "source/fitz/harfbuzz.c",
+                "source/html/css-apply.c",
+                "source/html/css-parse.c",
+                "source/html/epub-doc.c",
+                "source/html/html-doc.c",
+                "source/html/html-font.c",
+                "source/html/html-layout.c",
+                "source/html/html-outline.c",
+                "source/html/html-parse.c",
+                "source/html/mobi.c",
+                "source/html/office.c",
+                "source/html/story-writer.c",
+                "source/html/txt.c",
+                "source/html/xml-dom.c",
+            },
+            .flags = mupdf_cflags,
+        });
+
+        // HarfBuzz is C++, built the way MuPDF's own makefile builds it: no
+        // exceptions, no RTTI, its allocations routed to the MuPDF context.
+        // It uses nothing from the C++ runtime; libc++ is needed for headers.
+        mupdf_c_module.link_libcpp = true;
+        mupdf_c_module.addCSourceFiles(.{
+            .root = mupdf_path,
+            .files = &.{
+                "thirdparty/harfbuzz/src/graph/gsubgpos-context.cc",
+                "thirdparty/harfbuzz/src/hb-aat-layout.cc",
+                "thirdparty/harfbuzz/src/hb-aat-map.cc",
+                "thirdparty/harfbuzz/src/hb-blob.cc",
+                "thirdparty/harfbuzz/src/hb-buffer.cc",
+                "thirdparty/harfbuzz/src/hb-buffer-verify.cc",
+                "thirdparty/harfbuzz/src/hb-buffer-serialize.cc",
+                "thirdparty/harfbuzz/src/hb-common.cc",
+                "thirdparty/harfbuzz/src/hb-draw.cc",
+                "thirdparty/harfbuzz/src/hb-face.cc",
+                "thirdparty/harfbuzz/src/hb-face-builder.cc",
+                "thirdparty/harfbuzz/src/hb-fallback-shape.cc",
+                "thirdparty/harfbuzz/src/hb-font.cc",
+                "thirdparty/harfbuzz/src/hb-ft.cc",
+                "thirdparty/harfbuzz/src/hb-map.cc",
+                "thirdparty/harfbuzz/src/hb-number.cc",
+                "thirdparty/harfbuzz/src/hb-ot-cff1-table.cc",
+                "thirdparty/harfbuzz/src/hb-ot-cff2-table.cc",
+                "thirdparty/harfbuzz/src/hb-ot-color.cc",
+                "thirdparty/harfbuzz/src/hb-ot-face.cc",
+                "thirdparty/harfbuzz/src/hb-ot-font.cc",
+                "thirdparty/harfbuzz/src/hb-ot-layout.cc",
+                "thirdparty/harfbuzz/src/hb-ot-map.cc",
+                "thirdparty/harfbuzz/src/hb-ot-math.cc",
+                "thirdparty/harfbuzz/src/hb-ot-meta.cc",
+                "thirdparty/harfbuzz/src/hb-ot-metrics.cc",
+                "thirdparty/harfbuzz/src/hb-ot-name.cc",
+                "thirdparty/harfbuzz/src/hb-ot-shape.cc",
+                "thirdparty/harfbuzz/src/hb-ot-shape-fallback.cc",
+                "thirdparty/harfbuzz/src/hb-ot-shape-normalize.cc",
+                "thirdparty/harfbuzz/src/hb-ot-shaper-arabic.cc",
+                "thirdparty/harfbuzz/src/hb-ot-shaper-default.cc",
+                "thirdparty/harfbuzz/src/hb-ot-shaper-hangul.cc",
+                "thirdparty/harfbuzz/src/hb-ot-shaper-hebrew.cc",
+                "thirdparty/harfbuzz/src/hb-ot-shaper-indic.cc",
+                "thirdparty/harfbuzz/src/hb-ot-shaper-indic-table.cc",
+                "thirdparty/harfbuzz/src/hb-ot-shaper-khmer.cc",
+                "thirdparty/harfbuzz/src/hb-ot-shaper-myanmar.cc",
+                "thirdparty/harfbuzz/src/hb-ot-shaper-syllabic.cc",
+                "thirdparty/harfbuzz/src/hb-ot-shaper-thai.cc",
+                "thirdparty/harfbuzz/src/hb-ot-shaper-use.cc",
+                "thirdparty/harfbuzz/src/hb-ot-shaper-vowel-constraints.cc",
+                "thirdparty/harfbuzz/src/hb-ot-tag.cc",
+                "thirdparty/harfbuzz/src/hb-ot-var.cc",
+                "thirdparty/harfbuzz/src/hb-outline.cc",
+                "thirdparty/harfbuzz/src/hb-paint.cc",
+                "thirdparty/harfbuzz/src/hb-paint-bounded.cc",
+                "thirdparty/harfbuzz/src/hb-paint-extents.cc",
+                "thirdparty/harfbuzz/src/hb-set.cc",
+                "thirdparty/harfbuzz/src/hb-shape.cc",
+                "thirdparty/harfbuzz/src/hb-shape-plan.cc",
+                "thirdparty/harfbuzz/src/hb-shaper.cc",
+                "thirdparty/harfbuzz/src/hb-static.cc",
+                "thirdparty/harfbuzz/src/hb-subset.cc",
+                "thirdparty/harfbuzz/src/hb-subset-cff1.cc",
+                "thirdparty/harfbuzz/src/hb-subset-cff2.cc",
+                "thirdparty/harfbuzz/src/hb-subset-cff-common.cc",
+                "thirdparty/harfbuzz/src/hb-subset-input.cc",
+                "thirdparty/harfbuzz/src/hb-subset-instancer-iup.cc",
+                "thirdparty/harfbuzz/src/hb-subset-instancer-solver.cc",
+                "thirdparty/harfbuzz/src/hb-subset-plan.cc",
+                "thirdparty/harfbuzz/src/hb-subset-plan-layout.cc",
+                "thirdparty/harfbuzz/src/hb-subset-plan-var.cc",
+                "thirdparty/harfbuzz/src/hb-subset-table-cff.cc",
+                "thirdparty/harfbuzz/src/hb-subset-table-color.cc",
+                "thirdparty/harfbuzz/src/hb-subset-table-layout.cc",
+                "thirdparty/harfbuzz/src/hb-subset-table-other.cc",
+                "thirdparty/harfbuzz/src/hb-subset-table-var.cc",
+                "thirdparty/harfbuzz/src/hb-ucd.cc",
+                "thirdparty/harfbuzz/src/hb-unicode.cc",
+                "thirdparty/harfbuzz/src/OT/Var/VARC/VARC.cc",
+            },
+            .flags = &.{
+                b.fmt("-I{s}", .{b.pathFromRoot(".context/mupdf/include/mupdf")}),
+                "-fPIC",
+                "-DNDEBUG",
+                "-w",
+                "-DFT_CONFIG_MODULES_H=\"slimftmodules.h\"",
+                "-DFT_CONFIG_OPTIONS_H=\"slimftoptions.h\"",
+                "-DHAVE_FALLBACK=1",
+                "-DHAVE_FREETYPE",
+                "-DHAVE_OT",
+                "-DHAVE_ROUND",
+                "-DHAVE_UCDN",
+                "-DHB_NO_MT",
+                "-DHB_NO_PRAGMA_GCC_DIAGNOSTIC",
+                "-Dhb_malloc_impl=fz_hb_malloc",
+                "-Dhb_calloc_impl=fz_hb_calloc",
+                "-Dhb_free_impl=fz_hb_free",
+                "-Dhb_realloc_impl=fz_hb_realloc",
+                "-fno-exceptions",
+                "-fno-rtti",
+                "-fno-threadsafe-statics",
+                "-fvisibility-inlines-hidden",
+                "-std=gnu++11",
+            },
+        });
+    }
+
+    // ============================================
+    // Font and hyphenation data taken straight from the MuPDF tree
+    // (src/embedded_data.zig), so no generated C sources are checked in.
+    // The data is read-only and only paged in when MuPDF reads it.
+    // ============================================
+    if (cjk_fonts or html) {
+        const embedded_module = b.createModule(.{
+            .root_source_file = b.path("src/embedded_data.zig"),
+            .target = target,
+            .optimize = optimize,
+            .pic = true,
+        });
+        embedded_module.addOptions("build_options", build_options);
+        const blobs = [_][2][]const u8{
+            .{ "DroidSansFallback.ttf", "resources/fonts/droid/DroidSansFallback.ttf" },
+            .{ "CharisSIL.cff", "resources/fonts/sil/CharisSIL.cff" },
+            .{ "CharisSIL-Italic.cff", "resources/fonts/sil/CharisSIL-Italic.cff" },
+            .{ "CharisSIL-Bold.cff", "resources/fonts/sil/CharisSIL-Bold.cff" },
+            .{ "CharisSIL-BoldItalic.cff", "resources/fonts/sil/CharisSIL-BoldItalic.cff" },
+            .{ "hyph-all.zip", "resources/hyphen/hyph-all.zip" },
+        };
+        for (blobs) |blob| {
+            embedded_module.addAnonymousImport(blob[0], .{ .root_source_file = mupdf_path.path(b, blob[1]) });
+        }
+        mupdf_c_module.addObject(b.addObject(.{
+            .name = "mupdf_embedded_data",
+            .root_module = embedded_module,
+        }));
+    }
 
     // ============================================
     // MuPDF CBZ sources
@@ -835,6 +1010,7 @@ pub fn build(b: *std.Build) void {
 
     // Link the MuPDF C library
     mupdf_module.linkLibrary(mupdf_lib);
+    mupdf_module.addOptions("build_options", build_options);
 
     // ============================================
     // Tests
@@ -848,6 +1024,7 @@ pub fn build(b: *std.Build) void {
     test_module.addIncludePath(b.path("src")); // For mupdf_shim.h
     test_module.addIncludePath(b.path(".context/mupdf/include"));
     test_module.linkLibrary(mupdf_lib);
+    test_module.addOptions("build_options", build_options);
 
     const lib_unit_tests = b.addTest(.{
         .root_module = test_module,
