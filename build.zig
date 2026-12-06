@@ -792,6 +792,7 @@ pub fn build(b: *std.Build) void {
             "src/mupdf_shim.c",
             "src/mupdf_shim_parity.c",
             "src/mupdf_shim_drawings.c",
+            "src/mupdf_shim_images.c",
         },
         .flags = mupdf_cflags,
     });
@@ -1079,4 +1080,24 @@ pub fn build(b: *std.Build) void {
 
     const drawings_bench_step = b.step("bench-drawings", "List or time hasDrawings/countDrawings (args: list <file>... | time <file> <page> [iterations])");
     drawings_bench_step.dependOn(&run_drawings_bench.step);
+
+    // ============================================
+    // Image listing / extraction dump for scripts/image_parity.py
+    // ============================================
+    const image_dump_module = b.createModule(.{
+        .root_source_file = b.path("scripts/image_parity_dump.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    image_dump_module.addImport("mupdf", mupdf_module);
+    const image_dump_exe = b.addExecutable(.{
+        .name = "mupdf-image-parity-dump",
+        .root_module = image_dump_module,
+    });
+    b.installArtifact(image_dump_exe);
+    const run_image_dump = b.addRunArtifact(image_dump_exe);
+    run_image_dump.step.dependOn(b.getInstallStep());
+    if (b.args) |args| run_image_dump.addArgs(args);
+    const image_dump_step = b.step("image-parity-dump", "Dump getImages/extractImage results as JSON (args: out_dir pdf...)");
+    image_dump_step.dependOn(&run_image_dump.step);
 }
