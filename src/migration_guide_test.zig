@@ -398,6 +398,19 @@ const Snippet20 = struct {
     }
 };
 
+const Snippet21 = struct {
+    var ctx: mupdf.Context = undefined;
+    var doc: mupdf.Document = undefined;
+    var page: mupdf.Page = undefined;
+    var allocator: std.mem.Allocator = undefined;
+
+    fn run() !void {
+        const has_vectors = try page.hasDrawings();
+        const n_paths = try page.countDrawings();
+        std.debug.print("vectors: {}, paths: {d}\n", .{ has_vectors, n_paths });
+    }
+};
+
 test "migration guide snippets compile" {
     _ = &Snippet1.run;
     _ = &Snippet2.run;
@@ -419,4 +432,5 @@ test "migration guide snippets compile" {
     _ = &Snippet18.run;
     _ = &Snippet19.run;
     _ = &Snippet20.run;
+    _ = &Snippet21.run;
 }

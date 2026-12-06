@@ -1145,6 +1145,36 @@ pub const Page = struct {
         return b.y1 - b.y0;
     }
 
+    /// Whether the page draws any vector graphics: PyMuPDF
+    /// `bool(page.get_drawings())`.
+    ///
+    /// True if the page contents, annotations or form widgets fill or stroke
+    /// at least one path with a segment in it. As in PyMuPDF, clip paths, text
+    /// (Type 3 glyphs included), images and shadings do not count, while
+    /// invisible (alpha 0, white), zero-size, off-page and clipped-away paths
+    /// do. Paths in form XObjects, tiling patterns and soft masks count.
+    ///
+    /// Cheap: allocates nothing per path and stops interpreting the page at the
+    /// first path. Fails only if MuPDF throws before a path is found.
+    pub fn hasDrawings(self: *Self) Error!bool {
+        const rc = c.c.mupdf_shim_page_has_drawings(self.doc.ctx.ptr, self.ptr);
+        if (rc < 0) return Error.MupdfError;
+        return rc != 0;
+    }
+
+    /// Number of vector paths on the page: PyMuPDF
+    /// `len(page.get_drawings())`.
+    ///
+    /// Counts what `hasDrawings` looks for. A stroke that repeats the
+    /// preceding fill's path (e.g. the PDF `B` operator) is one drawing, as
+    /// in PyMuPDF. Interprets the whole page; use `hasDrawings` when a yes/no
+    /// answer is enough.
+    pub fn countDrawings(self: *Self) Error!usize {
+        const n = c.c.mupdf_shim_page_count_drawings(self.doc.ctx.ptr, self.ptr);
+        if (n < 0) return Error.MupdfError;
+        return @intCast(n);
+    }
+
     /// Get the page rotation in degrees (0, 90, 180, 270).
     ///
     /// Returns 0 for non-PDF pages.
