@@ -3,7 +3,7 @@
 What a PyMuPDF user gets, and does not get, when moving to zig-mupdf.
 
 - Reference: PyMuPDF 2.2 (MuPDF 1.28.6), public API as listed by `dir()` on each class.
-- zig-mupdf: this repository (vendored MuPDF 1.28.0).
+- zig-mupdf: this repository (vendored MuPDF 1.28.6, the same engine version).
 - Migration recipes for everything marked SUPPORTED or PARTIAL are in
   [MIGRATION.md](MIGRATION.md).
 
@@ -26,7 +26,7 @@ Status meanings:
 | Page tree editing | 9 | 1 | 1 |
 | Page geometry | 4 | 1 | 4 |
 | Rendering and pixmaps | 14 | 2 | 8 |
-| Text extraction and search | 14 | 3 | 7 |
+| Text extraction and search | 13 | 4 | 7 |
 | Images | 3 | 1 | 5 |
 | Links | 1 | 1 | 4 |
 | Annotations | 8 | 3 | 7 |
@@ -36,7 +36,7 @@ Status meanings:
 | Vector graphics and tables | 0 | 0 | 4 |
 | Geometry helpers | 3 | 2 | 2 |
 | Other | 2 | 1 | 6 |
-| **Total** | **88** | **21** | **79** |
+| **Total** | **87** | **22** | **79** |
 
 Reading and transforming existing PDFs (extract, render, search, merge,
 split, encrypt, redact, annotate, fill forms, bookmarks) is covered.
@@ -192,7 +192,7 @@ Ranked by how often they stop a migration:
 
 | PyMuPDF | zig-mupdf | Status | Notes |
 |---|---|---|---|
-| `page.get_text()` / `get_text("text")` | `page.getText(allocator)` | SUPPORTED | |
+| `page.get_text()` / `get_text("text")` | `page.getText(allocator)` | PARTIAL | Same text, different line breaks inside a paragraph: MuPDF joins the lines of a block with a space and ends each block with `\n`, PyMuPDF ends every line with `\n`. The `getBlocks` texts joined together are identical to PyMuPDF's output. |
 | `page.get_text("words")` | `page.getWords(allocator, options)` | SUPPORTED | Same boxes and block/line/word numbers as PyMuPDF on the test fixtures. |
 | `page.get_text("blocks")` | `page.getBlocks(allocator, options)` | SUPPORTED | Image blocks need `.preserve_images = true`. |
 | `page.get_text("dict")` | `page.extractText` then `blocks()` / `lines()` / `spans()` | SUPPORTED | Typed iteration instead of a dict. |

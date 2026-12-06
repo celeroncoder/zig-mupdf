@@ -100,6 +100,12 @@ const same_as_pymupdf = try page.getTextAs(.text, allocator, mupdf.TextOptions.p
 defer allocator.free(same_as_pymupdf);
 ```
 
+One difference remains for paragraphs that wrap: `getText` joins the lines of
+a block with a space and ends each block with `\n`, while PyMuPDF ends every
+line with `\n`. If you depend on PyMuPDF's line breaks, concatenate the
+`text` of the blocks from `page.getBlocks` (see below), which is identical to
+`page.get_text()`.
+
 ### Words
 
 ```python

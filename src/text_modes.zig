@@ -543,7 +543,9 @@ pub fn writeDictJson(text_page: *const TextPage, allocator: std.mem.Allocator, r
                         try w.rect(ch.quad.toRect());
                         try w.raw(",\"c\":\"");
                         try w.codepoint(ch.codepoint);
-                        try w.raw("\"}");
+                        // FZ_STEXT_SYNTHETIC: a character MuPDF made up (for
+                        // example a space between words), not one in the file.
+                        try w.raw(if (ch.flags & c.c.FZ_STEXT_SYNTHETIC != 0) "\",\"synthetic\":true}" else "\",\"synthetic\":false}");
                     }
                     try w.raw("]");
                 } else {

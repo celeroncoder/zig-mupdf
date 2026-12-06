@@ -210,6 +210,8 @@ test "Page.getTextAs rawjson lists characters" {
     try testing.expectEqual(@as(usize, "Image test page".len), chars.len);
     try testing.expectEqualStrings("I", chars[0].object.get("c").?.string);
     try testing.expectEqual(@as(f64, 100), jsonNumber(chars[0].object.get("origin").?.array.items[0]));
+    // PyMuPDF: {"origin": (100.0, 320.0), "bbox": (...), "c": "I", "synthetic": False}
+    try testing.expect(!chars[0].object.get("synthetic").?.bool);
 }
 
 test "Page.getTextAs html, xhtml and xml" {
