@@ -32,7 +32,13 @@ pub fn build(b: *std.Build) void {
     const cjk_fonts = b.option(bool, "cjk-fonts", "Bundle the Droid Sans Fallback CJK font, as PyMuPDF does (default: " ++ (if (default_cjk_fonts) "true" else "false") ++ ")") orelse default_cjk_fonts;
     const html = b.option(bool, "html", "Build MuPDF's HTML engine: EPUB/MOBI/FB2/HTML/TXT/Office input and rich text in forms (default: " ++ (if (default_html) "true" else "false") ++ ")") orelse default_html;
 
+    // Fixes to the vendored MuPDF carried as patches/mupdf/*.patch until they
+    // are released upstream (see patches/README.md). Off only to reproduce an
+    // upstream bug: an unpatched build hangs on tests/fixtures/malformed_xps_closepath_loop.xps.
+    const mupdf_patches = b.option(bool, "mupdf-patches", "Apply patches/mupdf/*.patch to the vendored MuPDF (default: true)") orelse true;
+
     const build_options = b.addOptions();
+    build_options.addOption(bool, "mupdf_patches", mupdf_patches);
     build_options.addOption(bool, "cjk_fonts", cjk_fonts);
     build_options.addOption(bool, "html", html);
 
@@ -750,7 +756,6 @@ pub fn build(b: *std.Build) void {
             "source/xps/xps-image.c",
             "source/xps/xps-link.c",
             "source/xps/xps-outline.c",
-            "source/xps/xps-path.c",
             "source/xps/xps-resource.c",
             "source/xps/xps-tile.c",
             "source/xps/xps-util.c",
@@ -758,6 +763,8 @@ pub fn build(b: *std.Build) void {
         },
         .flags = mupdf_cflags,
     });
+    // xps-path.c carries a patch (infinite loop on a number after closepath).
+    addPatchedMupdfSource(b, mupdf_c_module, mupdf_patches, "source/xps/xps-path.c", "patches/mupdf/0001-xps-closepath-number-infinite-loop.patch", mupdf_cflags);
 
     // ============================================
     // MuPDF SVG sources
@@ -1351,4 +1358,39 @@ pub fn build(b: *std.Build) void {
         .root_module = options_bench_module,
     });
     b.installArtifact(options_bench_exe);
+}
+
+/// Compile one vendored MuPDF source file with a patch from patches/mupdf
+/// applied. The submodule is never modified: tools/apply_patch.zig writes the
+/// patched copy into the build cache, and fails the build if the patch no
+/// longer applies. With `-Dmupdf-patches=false` the upstream file is compiled
+/// as it is.
+fn addPatchedMupdfSource(
+    b: *std.Build,
+    module: *std.Build.Module,
+    apply: bool,
+    comptime source: []const u8,
+    comptime patch: []const u8,
+    flags: []const []const u8,
+) void {
+    const original = b.path(".context/mupdf/" ++ source);
+    if (!apply) {
+        module.addCSourceFile(.{ .file = original, .flags = flags });
+        return;
+    }
+    const tool = b.addExecutable(.{
+        .name = "apply-patch",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("tools/apply_patch.zig"),
+            .target = b.graph.host,
+        }),
+    });
+    const run = b.addRunArtifact(tool);
+    run.addFileArg(original);
+    run.addFileArg(b.path(patch));
+    const patched = run.addOutputFileArg(std.fs.path.basename(source));
+    // The patched copy lives in the cache, so its `#include "xps-imp.h"`
+    // style includes need the original directory on the include path.
+    module.addIncludePath(b.path(".context/mupdf/" ++ comptime std.fs.path.dirname(source).?));
+    module.addCSourceFile(.{ .file = patched, .flags = flags });
 }
