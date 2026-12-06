@@ -233,6 +233,79 @@ pub fn extractBlocks(text_page: *const TextPage, allocator: std.mem.Allocator) E
 }
 
 // ============================================================================
+// Plain text, PyMuPDF layout
+// ============================================================================
+
+/// Plain text of a text page laid out as PyMuPDF's `TextPage.extractText()`
+/// (`page.get_text("text")`), encoded as UTF-8.
+///
+/// Every line ends with `\n`, unless it already ends with one or MuPDF
+/// joined it to the next line (a hyphen removed by `dehyphenate`). Nothing is
+/// written between blocks, and a page without text gives an empty string.
+/// A character is kept only if its box, as PyMuPDF computes it, overlaps the
+/// mediabox of the text page.
+pub fn extractPyMuPdfText(text_page: *const TextPage, allocator: std.mem.Allocator) Error![]u8 {
+    var buf = std.ArrayListUnmanaged(u8){};
+    errdefer buf.deinit(allocator);
+    try appendPyMuPdfText(&buf, allocator, text_page, text_page.ptr.first_block);
+    return buf.toOwnedSlice(allocator) catch return Error.OutOfMemory;
+}
+
+fn appendPyMuPdfText(
+    buf: *std.ArrayListUnmanaged(u8),
+    allocator: std.mem.Allocator,
+    text_page: *const TextPage,
+    first_block: ?*c.c.fz_stext_block,
+) Error!void {
+    const ctx = text_page.ctx_ptr;
+    const mediabox = text_page.ptr.mediabox;
+    const keep_all = c.c.fz_is_infinite_rect(mediabox) != 0;
+
+    var block = first_block;
+    while (block) |b| : (block = b.next) {
+        if (b.type == c.c.FZ_STEXT_BLOCK_STRUCT) {
+            // Only present with structure collection; PyMuPDF descends too.
+            if (b.u.s.down) |down| try appendPyMuPdfText(buf, allocator, text_page, down.*.first_block);
+            continue;
+        }
+        if (b.type != c.c.FZ_STEXT_BLOCK_TEXT) continue;
+
+        // The last character written for this block: 0 while there is none,
+        // '\n' once the current line has been terminated.
+        var last: c_int = 0;
+        var line: ?*c.c.fz_stext_line = b.u.t.first_line;
+        while (line) |l| : (line = l.next) {
+            var break_line = true;
+            var char: ?*c.c.fz_stext_char = l.first_char;
+            while (char) |ch| : (char = ch.next) {
+                if (ch.next == null and l.flags & c.c.FZ_STEXT_LINE_FLAGS_JOINED != 0) {
+                    // The hyphen that dehyphenation removed: the line runs
+                    // on into the next one.
+                    break_line = false;
+                    continue;
+                }
+                if (!keep_all) {
+                    const box = c.c.mupdf_shim_pymupdf_char_bbox(ctx, l, ch);
+                    const outside = mediabox.x0 >= box.x1 or mediabox.y0 >= box.y1 or
+                        mediabox.x1 <= box.x0 or mediabox.y1 <= box.y0;
+                    if (outside) continue;
+                }
+                last = ch.c;
+                // PyMuPDF turns lone surrogates and values beyond U+10FFFF
+                // into U+FFFD.
+                try appendCodepoint(buf, allocator, if (ch.c >= 0 and ch.c <= 0x10FFFF) @intCast(ch.c) else 0xFFFD);
+            }
+            if (break_line and last != '\n' and last > 0) {
+                buf.append(allocator, '\n') catch return Error.OutOfMemory;
+                last = '\n';
+            }
+        }
+        // A block whose last line was joined still ends its line.
+        if (last != '\n' and last > 0) buf.append(allocator, '\n') catch return Error.OutOfMemory;
+    }
+}
+
+// ============================================================================
 // Spans
 // ============================================================================
 

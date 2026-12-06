@@ -1,0 +1,15 @@
+{
+ "pymupdf": "2.2",
+ "mupdf": "1.28.6",
+ "text": {
+  "default": [
+   "unmapped: ABC end\nAA\\\nA A\nA A\nAA \n \nAEA\nAAE\nE\nA AGAHA\u00a0A\nA\ud83d\ude00AffiA\nA\ufffdA\ufffdANA\ufeffA\nA  A A\nA\ufffd\n\ud83d\ude00\nliteral \\u0041 and \\U0001F600 and C:\\new\\table\nbefore replacement text after\n\u00e4\u00f6\u00fc\u2603\ninvisible text, render mode 3 visible again\nz\ne\nr\no\n \ns\ni\nz\ne\n \nt\ne\nx\nt\nafter an empty string\nmirrored text\nupside down text\nLatin-1 bytes: \u00e4\u00f6\u00fc\u00df\u00e9\u00a8\u20ac\ninside clip\ntext inside a form XObject\nA\\A\\\n A A\nA\\A\\\n\u0001\u0002\u0000\u0000\u0001\n\u0000last line\n"
+  ],
+  "dehyphenate": [
+   null
+  ],
+  "plain": [
+   "unmapped: ABC end\nAA\\\nA A\nA A\nAA \n \nAEA\nAAE\nE\nA AGAHA A\nA\ud83d\ude00AffiA\nA\ufffdA\ufffdANA\ufeffA\nA  A A\nA\ufffd\n\ud83d\ude00\nliteral \\u0041 and \\U0001F600 and C:\\new\\table\nbefore replacement text after\n\u00e4\u00f6\u00fc\u2603\ninvisible text, render mode 3 visible again\nz\ne\nr\no\n \ns\ni\nz\ne\n \nt\ne\nx\nt\nafter an empty string\nmirrored text\nupside down text\nLatin-1 bytes: \u00e4\u00f6\u00fc\u00df\u00e9\u00a8\u20ac\ninside clip\ntext inside a form XObject\nA\\A\\\n A A\nA\\A\\\n\u0001\u0002\u0000\u0000\u0001\n\u0000last line\n"
+  ]
+ }
+}

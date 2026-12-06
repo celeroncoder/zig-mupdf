@@ -103,6 +103,7 @@ fn exercise(ctx: *mupdf.Context, data: []const u8, alloc: std.mem.Allocator) voi
         _ = val(page.countDrawings());
 
         if (page.getText(alloc)) |text| alloc.free(text) else |_| {}
+        if (page.getTextAs(.text_pymupdf, alloc, mupdf.TextOptions.pymupdf)) |text| alloc.free(text) else |_| {}
 
         if (page.getImages(alloc)) |images| {
             defer alloc.free(images);

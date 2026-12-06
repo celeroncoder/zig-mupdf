@@ -32,6 +32,23 @@ fz_buffer *mupdf_shim_stext_to_format(fz_context *ctx, fz_stext_page *text, int 
  * PyMuPDF's get_text() extracts from). Returns NULL on error. */
 fz_stext_page *mupdf_shim_new_stext_page_with_annots(fz_context *ctx, fz_page *page, const fz_stext_options *opts);
 
+/* Like mupdf_shim_new_stext_page (annots == 0) or
+ * mupdf_shim_new_stext_page_with_annots (annots != 0), but for a PDF page
+ * with a /Rotate of 90, 180 or 270 the text page is built as if /Rotate were
+ * 0. PyMuPDF does this for every get_text() call (it sets /Rotate to 0 while
+ * it builds the text page), so its coordinates, clipping and line grouping
+ * are those of the unrotated page. Unlike PyMuPDF this does not write to the
+ * document: the page reads its attributes from a private copy of the page
+ * dictionary for the duration of the run. Returns NULL on error. */
+fz_stext_page *mupdf_shim_new_stext_page_unrotated(fz_context *ctx, fz_page *page, const fz_stext_options *opts, int annots);
+
+/* Bounding box of a character as PyMuPDF computes it (its JM_char_bbox with
+ * the default settings): the character quad, except that for fonts whose
+ * ascender - descender is less than 1 the quad is rebuilt with a height of
+ * one font size. PyMuPDF's plain text output keeps a character only if this
+ * box overlaps the text page's mediabox. Never throws. */
+fz_rect mupdf_shim_pymupdf_char_bbox(fz_context *ctx, const fz_stext_line *line, const fz_stext_char *ch);
+
 /* Text inside a rectangle as a newly allocated, NUL-terminated UTF-8 string.
  * Returns NULL on error. Free with mupdf_shim_free. */
 char *mupdf_shim_stext_copy_rect(fz_context *ctx, fz_stext_page *text, fz_rect area, int crlf);

@@ -1,0 +1,15 @@
+{
+ "pymupdf": "2.2",
+ "mupdf": "1.28.6",
+ "text": {
+  "default": [
+   "Page text above the fields\nFree text with a default style\nRich value line one\nand line two\n"
+  ],
+  "dehyphenate": [
+   null
+  ],
+  "plain": [
+   null
+  ]
+ }
+}

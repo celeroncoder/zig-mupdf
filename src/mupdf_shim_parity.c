@@ -11,6 +11,7 @@
 
 #include <string.h>
 #include <limits.h>
+#include <float.h>
 
 /* Must match mupdf_shim_parity.h */
 #define MUPDF_SHIM_STEXT_HTML 0
@@ -51,6 +52,171 @@ fz_stext_page *mupdf_shim_new_stext_page_with_annots(fz_context *ctx, fz_page *p
         text = NULL;
     }
     return text;
+}
+
+/* /Rotate as PyMuPDF's Page.rotation reports it: reduced to [0, 360), and 0
+ * for anything that is not a multiple of 90 (MuPDF itself snaps such values
+ * to the nearest multiple, and PyMuPDF leaves them alone). */
+static int pymupdf_page_rotation(fz_context *ctx, pdf_page *page)
+{
+    int rotate = pdf_dict_get_inheritable_int(ctx, page->obj, PDF_NAME(Rotate)) % 360;
+    if (rotate < 0) rotate += 360;
+    return rotate % 90 != 0 ? 0 : rotate;
+}
+
+fz_stext_page *mupdf_shim_new_stext_page_unrotated(fz_context *ctx, fz_page *page, const fz_stext_options *opts, int annots)
+{
+    fz_stext_page *text = NULL;
+    fz_device *dev = NULL;
+    pdf_page *ppage = NULL;
+    pdf_obj *saved_obj = NULL;
+    pdf_obj *flat_obj = NULL;
+
+    fz_var(text);
+    fz_var(dev);
+    fz_var(ppage);
+    fz_var(saved_obj);
+    fz_var(flat_obj);
+
+    if (page == NULL) return NULL;
+
+    fz_try(ctx)
+    {
+        ppage = pdf_page_from_fz_page(ctx, page);
+        if (ppage != NULL && pymupdf_page_rotation(ctx, ppage) != 0)
+        {
+            /* A shallow copy that is not part of the xref, so changing it
+             * leaves the document untouched. Everything MuPDF derives from
+             * the page while running it (transform, boxes, contents,
+             * resources, annotation placement) is read through page->obj. */
+            flat_obj = pdf_copy_dict(ctx, ppage->obj);
+            pdf_dict_put_int(ctx, flat_obj, PDF_NAME(Rotate), 0);
+            saved_obj = ppage->obj;
+            ppage->obj = flat_obj;
+        }
+
+        text = fz_new_stext_page(ctx, fz_bound_page(ctx, page));
+        dev = fz_new_stext_device(ctx, text, opts);
+        if (annots)
+            fz_run_page(ctx, page, dev, fz_identity, NULL);
+        else
+            fz_run_page_contents(ctx, page, dev, fz_identity, NULL);
+        fz_close_device(ctx, dev);
+    }
+    fz_always(ctx)
+    {
+        if (saved_obj != NULL) ppage->obj = saved_obj;
+        pdf_drop_obj(ctx, flat_obj);
+        fz_drop_device(ctx, dev);
+    }
+    fz_catch(ctx)
+    {
+        fz_drop_stext_page(ctx, text);
+        text = NULL;
+    }
+    return text;
+}
+
+fz_rect mupdf_shim_pymupdf_char_bbox(fz_context *ctx, const fz_stext_line *line, const fz_stext_char *ch)
+{
+    fz_quad quad = ch->quad;
+    fz_rect r;
+
+    /* Horizontal text in a font whose ascender - descender is below 1 gets a
+     * quad one font size high. All arithmetic is single precision in the
+     * order PyMuPDF uses, so that boxes on the page edge compare the same. */
+    if (!line->wmode && ch->font != NULL)
+    {
+        float asc = fz_font_ascender(ctx, ch->font);
+        float dsc = fz_font_descender(ctx, ch->font);
+        float span = asc - dsc + FLT_EPSILON;
+
+        if (!(span >= 1))
+        {
+            float size = ch->size;
+            float dx = line->dir.x;
+            float dy = line->dir.y;
+            fz_matrix unrotate = fz_make_matrix(dx, -dy, dy, dx, 0, 0);
+            fz_matrix rotate = fz_make_matrix(dx, dy, -dy, dx, 0, 0);
+            float width;
+
+            if (asc < 1e-3)
+            {
+                /* No usable metrics (e.g. the glyphless font of OCR layers). */
+                dsc = -0.1f;
+                asc = 0.9f;
+                span = 1.0f;
+            }
+            if (span < 1)
+            {
+                dsc = dsc / span;
+                asc = asc / span;
+            }
+            span = asc - dsc;
+            asc = asc * size / span;
+            dsc = dsc * size / span;
+
+            if (dx == -1)
+            {
+                unrotate.d = 1;
+                rotate.d = 1;
+            }
+
+            /* Work in a frame with the character origin at (0, 0) and the
+             * baseline along the x axis. */
+            quad = fz_transform_quad(quad, fz_make_matrix(1, 0, 0, 1, -ch->origin.x, -ch->origin.y));
+            quad = fz_transform_quad(quad, unrotate);
+
+            if (dx == 1 && quad.ul.y > 0)
+            {
+                quad.ul.y = asc;
+                quad.ur.y = asc;
+                quad.ll.y = dsc;
+                quad.lr.y = dsc;
+            }
+            else
+            {
+                quad.ul.y = -asc;
+                quad.ur.y = -asc;
+                quad.ll.y = -dsc;
+                quad.lr.y = -dsc;
+            }
+
+            if (quad.ll.x < 0)
+            {
+                quad.ll.x = 0;
+                quad.ul.x = 0;
+            }
+            width = quad.lr.x - quad.ll.x;
+            if (width < FLT_EPSILON)
+            {
+                /* Zero-width box: take the advance from the font. These two
+                 * calls are the only ones here that can throw. */
+                fz_try(ctx)
+                {
+                    int glyph = fz_encode_character(ctx, ch->font, ch->c);
+                    if (glyph)
+                    {
+                        float advance = fz_advance_glyph(ctx, ch->font, glyph, line->wmode);
+                        quad.lr.x = quad.ll.x + advance * size;
+                        quad.ur.x = quad.lr.x;
+                    }
+                }
+                fz_catch(ctx)
+                {
+                    /* Keep the zero-width box. */
+                }
+            }
+
+            quad = fz_transform_quad(quad, rotate);
+            quad = fz_transform_quad(quad, fz_make_matrix(1, 0, 0, 1, ch->origin.x, ch->origin.y));
+        }
+    }
+
+    r = fz_rect_from_quad(quad);
+    if (line->wmode && r.y1 < r.y0 + ch->size)
+        r.y0 = r.y1 - ch->size;
+    return r;
 }
 
 fz_buffer *mupdf_shim_stext_to_format(fz_context *ctx, fz_stext_page *text, int format, int id)

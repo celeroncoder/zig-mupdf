@@ -144,6 +144,7 @@ test {
     _ = @import("error.zig");
     _ = @import("text_modes.zig");
     _ = @import("parity_test.zig");
+    _ = @import("pymupdf_text_test.zig");
     _ = @import("drawings_test.zig");
     _ = @import("images_test.zig");
     _ = @import("migration_guide_test.zig");

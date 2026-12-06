@@ -1,0 +1,15 @@
+{
+ "pymupdf": "2.2",
+ "mupdf": "1.28.6",
+ "text": {
+  "default": [
+   "\u65e5\n\u672c\n\u8a9e\n\u306e\n\u7e26\n\u66f8\n\u304d\n\u7e26\n\u3067\n\u3059\n\u3002\n\u3053\n\u3093\n\u306b\n\u3061\n\u306f\n\u4e0a\n\u7aef\n\u3092\n\u8d8a\n\u3048\n\u308b\nA horizontal line on the same page\n"
+  ],
+  "dehyphenate": [
+   null
+  ],
+  "plain": [
+   null
+  ]
+ }
+}
