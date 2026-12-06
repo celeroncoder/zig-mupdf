@@ -32,6 +32,7 @@ const image_api = @import("images.zig");
 
 /// An image file extracted from a PDF (see images.zig).
 pub const ExtractedImage = image_api.ExtractedImage;
+const image_info = @import("image_info.zig");
 
 /// Standard metadata keys for PDF documents.
 pub const MetadataKey = enum {
@@ -1388,6 +1389,25 @@ pub const Page = struct {
     /// strings in it are borrowed from the document (see `ImageInfo`).
     pub fn getImages(self: *Self, allocator: std.mem.Allocator) Error![]ImageInfo {
         return image_api.pageImages(self, allocator);
+    }
+
+    /// Every image drawn on the page, one entry per draw, with its bbox,
+    /// transform, size, colorspace and resolution
+    /// (PyMuPDF `page.get_image_info(hashes, xrefs)`).
+    ///
+    /// Counts inline images, images in form XObjects and annotations, and
+    /// shadings, and lists an image drawn twice twice. Coordinates are in the
+    /// unrotated page, as in PyMuPDF. Works for every document type; `xrefs`
+    /// needs a PDF. The caller must call `deinit` on the result.
+    pub fn getImageInfo(self: *Self, allocator: std.mem.Allocator, options: image_info.ImageInfoOptions) Error!image_info.PageImageInfoList {
+        return image_info.getImageInfo(self, allocator, options);
+    }
+
+    /// Number of images drawn on the page, equal to
+    /// `len(page.get_image_info())` in PyMuPDF but without building a text
+    /// page or rasterising shadings.
+    pub fn countImages(self: *Self) Error!usize {
+        return image_info.countImages(self);
     }
 
     /// Load an image by its xref number for extraction.

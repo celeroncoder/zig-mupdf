@@ -792,6 +792,7 @@ pub fn build(b: *std.Build) void {
             "src/mupdf_shim.c",
             "src/mupdf_shim_parity.c",
             "src/mupdf_shim_drawings.c",
+            "src/mupdf_shim_image_info.c",
             "src/mupdf_shim_images.c",
         },
         .flags = mupdf_cflags,
