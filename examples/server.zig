@@ -29,7 +29,8 @@
 //! up still runs, on its worker thread alone. Pages whose text the worker's
 //! document cache already holds are not extracted again (see DocCache).
 //!
-//! Untrusted uploads: two switches bound what a hostile file can do.
+//! Untrusted uploads: three switches bound what a hostile file can do
+//! (docs/PROCESSING_LIMITS.md has the details and the measurements).
 //!
 //! `--process-timeout-ms N` (default 30000, 0 = off) is a per-request
 //! processing deadline. Each worker has a `mupdf.CancelToken` on its context
@@ -39,20 +40,26 @@
 //! (422, like the other "this document cannot be processed" answers, and not
 //! 503, which this server uses for "busy, try again": retrying the same file
 //! would only burn the deadline again). The worker, its context and its
-//! document cache carry on; the document is dropped from the cache. The
-//! deadline is cooperative (see `mupdf.CancelToken`): MuPDF polls it between
-//! page operators, not inside a single image decode, path fill, document
-//! repair or EPUB/HTML layout, so such a step finishes first. For the case
-//! where MuPDF never comes back at all, `--stuck-exit-ms M` (default 0 = off)
-//! makes the server exit with status 70 once a worker is still busy M ms
-//! after its deadline fired, so a supervisor can restart it instead of
-//! leaving a core pinned.
+//! document cache carry on; the document is dropped from the cache.
+//!
+//! The deadline is cooperative (see `mupdf.CancelToken`): MuPDF polls it
+//! between page operators, not inside one of them. Opening or repairing a
+//! document, decoding one image, filling or stroking one path, painting one
+//! shading and laying out an EPUB/HTML document all run to their end first.
+//! `--stuck-exit-ms M` (default 60000, 0 = never) covers that: when a worker
+//! is still busy M ms after its deadline fired, the server logs it and exits
+//! with status 70, so that a supervisor restarts it instead of a core
+//! staying pinned for good. Requests in flight on other workers are lost
+//! with it. Run the server under a supervisor (systemd `Restart=always`, a
+//! container restart policy), or pass `--stuck-exit-ms 0` to keep it running
+//! with one worker fewer.
 //!
 //! `--pdf-only` opens uploads with MuPDF's PDF parser and nothing else.
 //! Without it MuPDF picks the format from the content, so a file sent as
 //! `application/pdf` may be an XPS, SVG, EPUB, HTML page, Office file, comic
 //! archive or image and is processed as such; with it those get
-//! `400 Failed to open PDF`. Recommended whenever only PDFs are expected.
+//! `400 Failed to open PDF`. Recommended whenever only PDFs are expected:
+//! every other format is more parser for a hostile file to aim at.
 
 const std = @import("std");
 const mupdf = @import("mupdf");
@@ -102,8 +109,8 @@ const Config = struct {
     /// up; 0 disables it. See the module documentation.
     process_timeout_ms: u32 = 30_000,
     /// Exit (status 70) when a worker is still busy this long after its
-    /// processing deadline fired; 0 = never.
-    stuck_exit_ms: u32 = 0,
+    /// processing deadline fired; 0 = never. Inactive without a deadline.
+    stuck_exit_ms: u32 = 60_000,
     /// Open uploads as PDF only, never as whatever the content looks like.
     pdf_only: bool = false,
 };
@@ -1508,6 +1515,7 @@ const Reader = struct {
 
 fn parseArgs() !Config {
     var cfg = Config{};
+    var stuck_exit_given = false;
     var args = std.process.args();
     _ = args.skip();
     while (args.next()) |arg| {
@@ -1533,7 +1541,8 @@ fn parseArgs() !Config {
                 \\                          gets 422 "Processing deadline exceeded"
                 \\                          (default 30000; 0 disables)
                 \\  --stuck-exit-ms N       exit with status 70 if a worker is still busy N ms
-                \\                          after its deadline fired (default 0 = never)
+                \\                          after its deadline fired, for a supervisor to
+                \\                          restart the server (default 60000; 0 = never)
                 \\  --pdf-only              open uploads as PDF only; anything else gets 400
                 \\                          (default: MuPDF picks the format from the content)
                 \\
@@ -1579,6 +1588,7 @@ fn parseArgs() !Config {
             cfg.process_timeout_ms = try std.fmt.parseInt(u32, value, 10);
         } else if (std.mem.eql(u8, arg, "--stuck-exit-ms")) {
             cfg.stuck_exit_ms = try std.fmt.parseInt(u32, value, 10);
+            stuck_exit_given = true;
         } else {
             return error.UnknownOption;
         }
@@ -1588,7 +1598,10 @@ fn parseArgs() !Config {
     if (cfg.queue_capacity == 0) cfg.queue_capacity = 1;
     if (cfg.max_connections == 0) cfg.max_connections = 1;
     // "Stuck" is measured from the deadline, so it needs one.
-    if (cfg.stuck_exit_ms != 0 and cfg.process_timeout_ms == 0) return error.StuckExitNeedsProcessTimeout;
+    if (cfg.process_timeout_ms == 0) {
+        if (stuck_exit_given and cfg.stuck_exit_ms != 0) return error.StuckExitNeedsProcessTimeout;
+        cfg.stuck_exit_ms = 0;
+    }
     return cfg;
 }
 
@@ -1659,10 +1672,10 @@ pub fn main() !void {
         t.detach();
     }
 
-    std.debug.print("\n  zig-mupdf server on http://localhost:{d} ({d} workers, {d} batch threads, {s} store, doc cache {d} MiB/{d} docs per worker, read timeout {d}ms, write timeout {d}ms, max header {d}B, process timeout {d}ms, {s})\n\n", .{
+    std.debug.print("\n  zig-mupdf server on http://localhost:{d} ({d} workers, {d} batch threads, {s} store, doc cache {d} MiB/{d} docs per worker, read timeout {d}ms, write timeout {d}ms, max header {d}B, process timeout {d}ms, stuck exit {d}ms, {s})\n\n", .{
         cfg.port, cfg.workers, cfg.batch_threads, if (cfg.shared_store) "shared" else "per-worker",
         cfg.doc_cache_mb, cfg.doc_cache_entries, cfg.read_timeout_ms,
-        cfg.write_timeout_ms, cfg.max_header_bytes, cfg.process_timeout_ms,
+        cfg.write_timeout_ms, cfg.max_header_bytes, cfg.process_timeout_ms, cfg.stuck_exit_ms,
         if (cfg.pdf_only) "PDF only" else "any format MuPDF recognises",
     });
 

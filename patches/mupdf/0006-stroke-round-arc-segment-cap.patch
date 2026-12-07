@@ -1,0 +1,71 @@
+--- a/source/fitz/draw-path.c
++++ b/source/fitz/draw-path.c
+@@ -365,6 +365,19 @@
+ 	float dirn_y;
+ } sctx;
+ 
++/* Most line segments used to flatten one round join, cap or dot. The count
++ * asked for grows with the square root of the line width, which the document
++ * chooses: 3e9 segments at a width of 9e18. Past the cap the arc is merely a
++ * little coarser than the flatness asks for, at a radius of millions of
++ * pixels. (A NaN count also ends up at the cap.) */
++#define MAX_ARC_SEGMENTS 16384
++
++static int
++arc_segments(float n)
++{
++	return n < MAX_ARC_SEGMENTS ? (int)n : MAX_ARC_SEGMENTS;
++}
++
+ static void
+ fz_add_line(fz_context *ctx, sctx *s, float x0, float y0, float x1, float y1, int rev)
+ {
+@@ -443,6 +456,7 @@
+ 	float th0, th1, r;
+ 	float theta;
+ 	float ox, oy, nx, ny;
++	float fn;
+ 	int n, i;
+ 
+ 	r = fabsf(s->linewidth);
+@@ -454,14 +468,20 @@
+ 	{
+ 		if (th0 < th1)
+ 			th0 += FZ_PI * 2;
+-		n = ceilf((th0 - th1) / theta);
++		fn = ceilf((th0 - th1) / theta);
+ 	}
+ 	else
+ 	{
+ 		if (th1 < th0)
+ 			th1 += FZ_PI * 2;
+-		n = ceilf((th1 - th0) / theta);
++		fn = ceilf((th1 - th0) / theta);
+ 	}
++	/* The segment count grows with the square root of the line width,
++	 * which the document chooses: 3e9 segments per join at a width of
++	 * 9e18. Past the cap the arc is merely a little coarser than the
++	 * flatness asks for, at a radius of millions of pixels. (Also
++	 * catches NaN.) */
++	n = arc_segments(fn);
+ 
+ 	if (rev)
+ 	{
+@@ -687,7 +707,7 @@
+ 	case FZ_LINECAP_ROUND:
+ 	{
+ 		int i;
+-		int n = ceilf(FZ_PI / (2.0f * FZ_SQRT2 * sqrtf(flatness / linewidth)));
++		int n = arc_segments(ceilf(FZ_PI / (2.0f * FZ_SQRT2 * sqrtf(flatness / linewidth))));
+ 		float ox = bx - dlx;
+ 		float oy = by - dly;
+ 		for (i = 1; i < n; i++)
+@@ -765,7 +785,7 @@
+ {
+ 	float flatness = s->flatness;
+ 	float linewidth = s->linewidth;
+-	int n = ceilf(FZ_PI / (FZ_SQRT2 * sqrtf(flatness / linewidth)));
++	int n = arc_segments(ceilf(FZ_PI / (FZ_SQRT2 * sqrtf(flatness / linewidth))));
+ 	float ox = ax - linewidth;
+ 	float oy = ay;
+ 	int i;

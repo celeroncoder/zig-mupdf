@@ -43,6 +43,45 @@ const Snippet2 = struct {
 
 const Snippet3 = struct {
     var ctx: mupdf.Context = undefined;
+    var page: mupdf.Page = undefined;
+    var allocator: std.mem.Allocator = undefined;
+
+    fn run() !void {
+        const data = try std.fs.cwd().readFileAlloc(allocator, "upload.bin", 256 << 20);
+        defer allocator.free(data); // borrowed by the document: freed after it
+
+        var doc = try mupdf.Document.openPdfFromMemory(&ctx, data); // error.OpenFailed unless it is a PDF
+        defer doc.deinit();
+    }
+};
+
+const Snippet4 = struct {
+    var ctx: mupdf.Context = undefined;
+    var doc: mupdf.Document = undefined;
+    var page: mupdf.Page = undefined;
+    var allocator: std.mem.Allocator = undefined;
+
+    fn run() !void {
+        var token = mupdf.CancelToken{};
+        ctx.setCancelToken(&token);
+        defer ctx.setCancelToken(null);
+
+        var watchdog = mupdf.Watchdog{}; // one thread for any number of tokens
+        try watchdog.start();
+        defer watchdog.stop();
+
+        watchdog.arm(&token, 5 * std.time.ns_per_s);
+        defer watchdog.disarm(&token);
+        const text = page.getText(allocator) catch |err| switch (err) {
+            error.Timeout => return, // nothing leaked; page, doc and ctx are still usable after token.reset()
+            else => return err,
+        };
+        defer allocator.free(text);
+    }
+};
+
+const Snippet5 = struct {
+    var ctx: mupdf.Context = undefined;
     var doc: mupdf.Document = undefined;
     var page: mupdf.Page = undefined;
     var allocator: std.mem.Allocator = undefined;
@@ -53,7 +92,7 @@ const Snippet3 = struct {
     }
 };
 
-const Snippet4 = struct {
+const Snippet6 = struct {
     var ctx: mupdf.Context = undefined;
     var doc: mupdf.Document = undefined;
     var page: mupdf.Page = undefined;
@@ -67,7 +106,7 @@ const Snippet4 = struct {
     }
 };
 
-const Snippet5 = struct {
+const Snippet7 = struct {
     var ctx: mupdf.Context = undefined;
     var doc: mupdf.Document = undefined;
     var page: mupdf.Page = undefined;
@@ -83,7 +122,7 @@ const Snippet5 = struct {
     }
 };
 
-const Snippet6 = struct {
+const Snippet8 = struct {
     var ctx: mupdf.Context = undefined;
     var doc: mupdf.Document = undefined;
     var page: mupdf.Page = undefined;
@@ -95,7 +134,7 @@ const Snippet6 = struct {
     }
 };
 
-const Snippet7 = struct {
+const Snippet9 = struct {
     var ctx: mupdf.Context = undefined;
     var doc: mupdf.Document = undefined;
     var page: mupdf.Page = undefined;
@@ -112,7 +151,7 @@ const Snippet7 = struct {
     }
 };
 
-const Snippet8 = struct {
+const Snippet10 = struct {
     var ctx: mupdf.Context = undefined;
     var doc: mupdf.Document = undefined;
     var page: mupdf.Page = undefined;
@@ -127,7 +166,7 @@ const Snippet8 = struct {
     }
 };
 
-const Snippet9 = struct {
+const Snippet11 = struct {
     var ctx: mupdf.Context = undefined;
     var doc: mupdf.Document = undefined;
     var page: mupdf.Page = undefined;
@@ -157,7 +196,7 @@ const Snippet9 = struct {
     }
 };
 
-const Snippet10 = struct {
+const Snippet12 = struct {
     var ctx: mupdf.Context = undefined;
     var doc: mupdf.Document = undefined;
     var page: mupdf.Page = undefined;
@@ -169,7 +208,7 @@ const Snippet10 = struct {
     }
 };
 
-const Snippet11 = struct {
+const Snippet13 = struct {
     var ctx: mupdf.Context = undefined;
     var doc: mupdf.Document = undefined;
     var page: mupdf.Page = undefined;
@@ -185,7 +224,7 @@ const Snippet11 = struct {
     }
 };
 
-const Snippet12 = struct {
+const Snippet14 = struct {
     var ctx: mupdf.Context = undefined;
     var doc: mupdf.Document = undefined;
     var page: mupdf.Page = undefined;
@@ -201,7 +240,7 @@ const Snippet12 = struct {
     }
 };
 
-const Snippet13 = struct {
+const Snippet15 = struct {
     var ctx: mupdf.Context = undefined;
     var doc: mupdf.Document = undefined;
     var page: mupdf.Page = undefined;
@@ -225,7 +264,7 @@ const Snippet13 = struct {
     }
 };
 
-const Snippet14 = struct {
+const Snippet16 = struct {
     var ctx: mupdf.Context = undefined;
     var doc: mupdf.Document = undefined;
     var page: mupdf.Page = undefined;
@@ -245,7 +284,7 @@ const Snippet14 = struct {
     }
 };
 
-const Snippet15 = struct {
+const Snippet17 = struct {
     var ctx: mupdf.Context = undefined;
     var doc: mupdf.Document = undefined;
     var page: mupdf.Page = undefined;
@@ -261,7 +300,7 @@ const Snippet15 = struct {
     }
 };
 
-const Snippet16 = struct {
+const Snippet18 = struct {
     var ctx: mupdf.Context = undefined;
     var doc: mupdf.Document = undefined;
     var page: mupdf.Page = undefined;
@@ -279,7 +318,7 @@ const Snippet16 = struct {
     }
 };
 
-const Snippet17 = struct {
+const Snippet19 = struct {
     var ctx: mupdf.Context = undefined;
     var doc: mupdf.Document = undefined;
     var page: mupdf.Page = undefined;
@@ -300,7 +339,7 @@ const Snippet17 = struct {
     }
 };
 
-const Snippet18 = struct {
+const Snippet20 = struct {
     var ctx: mupdf.Context = undefined;
     var doc: mupdf.Document = undefined;
     var page: mupdf.Page = undefined;
@@ -321,7 +360,7 @@ const Snippet18 = struct {
     }
 };
 
-const Snippet19 = struct {
+const Snippet21 = struct {
     var ctx: mupdf.Context = undefined;
     var doc: mupdf.Document = undefined;
     var page: mupdf.Page = undefined;
@@ -345,7 +384,7 @@ const Snippet19 = struct {
     }
 };
 
-const Snippet20 = struct {
+const Snippet22 = struct {
     var ctx: mupdf.Context = undefined;
     var doc: mupdf.Document = undefined;
     var page: mupdf.Page = undefined;
@@ -371,7 +410,7 @@ const Snippet20 = struct {
     }
 };
 
-const Snippet21 = struct {
+const Snippet23 = struct {
     var ctx: mupdf.Context = undefined;
     var doc: mupdf.Document = undefined;
     var page: mupdf.Page = undefined;
@@ -397,7 +436,7 @@ const Snippet21 = struct {
     }
 };
 
-const Snippet22 = struct {
+const Snippet24 = struct {
     var ctx: mupdf.Context = undefined;
     var doc: mupdf.Document = undefined;
     var page: mupdf.Page = undefined;
@@ -416,7 +455,7 @@ const Snippet22 = struct {
     }
 };
 
-const Snippet23 = struct {
+const Snippet25 = struct {
     var ctx: mupdf.Context = undefined;
     var doc: mupdf.Document = undefined;
     var page: mupdf.Page = undefined;
@@ -443,7 +482,7 @@ const Snippet23 = struct {
     }
 };
 
-const Snippet24 = struct {
+const Snippet26 = struct {
     var ctx: mupdf.Context = undefined;
     var doc: mupdf.Document = undefined;
     var page: mupdf.Page = undefined;
@@ -460,7 +499,7 @@ const Snippet24 = struct {
     }
 };
 
-const Snippet25 = struct {
+const Snippet27 = struct {
     var ctx: mupdf.Context = undefined;
     var doc: mupdf.Document = undefined;
     var page: mupdf.Page = undefined;
@@ -499,4 +538,6 @@ test "migration guide snippets compile" {
     _ = &Snippet23.run;
     _ = &Snippet24.run;
     _ = &Snippet25.run;
+    _ = &Snippet26.run;
+    _ = &Snippet27.run;
 }

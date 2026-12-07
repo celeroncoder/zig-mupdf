@@ -1,0 +1,114 @@
+diff --git a/source/fitz/draw-path.c b/source/fitz/draw-path.c
+index c39017f..cdf591c 100644
+--- a/source/fitz/draw-path.c
++++ b/source/fitz/draw-path.c
+@@ -1101,6 +1101,11 @@ fz_dash_moveto(fz_context *ctx, struct sctx *s, float x, float y)
+ 	}
+ }
+ 
++/* Most dash periods walked one by one within the visible part of a single
++ * line segment. Far beyond what a raster can show, and small enough that
++ * adding one dash to the distance covered always changes it. */
++#define MAX_DASH_PERIODS_PER_SEGMENT 65536.0f
++
+ /*
+ 	Performs: a += (b-a) * i/n
+ 	allowing for FP inaccuracies that can cause a to "overrun" b.
+@@ -1133,6 +1138,7 @@ fz_dash_lineto(fz_context *ctx, struct sctx *s, float bx, float by, int from_bez
+ 	float mx, my;
+ 	float old_bx = 0, old_by = 0;
+ 	float n;
++	int budget;
+ 	int dash_cap = s->stroke->dash_cap;
+ 
+ 	ax = s->dash_cur.x;
+@@ -1231,7 +1237,19 @@ a_moved_vertically:	/* d and dy have the same sign */
+ 		used -= n*s->dash_total;
+ 		if (is_odd(n) & s->dash_len & 1)
+ 			s->toggle = !s->toggle;
+-		while (used >= s->dash_list[s->offset])
++		if (used >= 2 * s->dash_total)
++		{
++			/* For a large enough value the subtraction above is
++			 * inexact and leaves many dash periods behind (2^37
++			 * of them at 1e20), which the loop below would walk
++			 * through one dash at a time. Take them off exactly. */
++			n = trunc(used/s->dash_total);
++			used = fmodf(used, s->dash_total);
++			if (is_odd(n) & s->dash_len & 1)
++				s->toggle = !s->toggle;
++		}
++		budget = 2 * s->dash_len + 2;
++		while (used >= s->dash_list[s->offset] && budget-- > 0)
+ 		{
+ 			used -= s->dash_list[s->offset];
+ 			s->offset++;
+@@ -1308,7 +1326,49 @@ b_moved_vertically:	/* d and dy have the same sign */
+ 		dy = by - ay;
+ 	}
+ 
+-	while (total - used > s->dash_list[s->offset] - s->phase)
++	if (total - used > MAX_DASH_PERIODS_PER_SEGMENT * s->dash_total)
++	{
++		/* More dash periods in the visible part of one segment than any
++		 * raster can resolve (a transform that squashes one axis gets
++		 * here: the dash length is only checked against the largest
++		 * expansion). Walking them would take time and memory without
++		 * bound, and can fail to advance at all once 'used' is too big
++		 * for the next dash to change it. Draw whole periods as a solid
++		 * line, as is done for dashes that are too fine everywhere;
++		 * that leaves the place in the dash list as it is. */
++		float skip;
++		n = trunc((total - used) / s->dash_total);
++		skip = n * s->dash_total;
++		if (skip > total - used)
++			skip = total - used;
++		if (!s->toggle)
++		{
++			fz_stroke_flush(ctx, s, s->cap, dash_cap);
++			s->cap = dash_cap;
++			fz_stroke_moveto(ctx, s, ax, ay);
++		}
++		ratio = skip / total;
++		ax += ratio * dx;
++		ay += ratio * dy;
++		fz_stroke_lineto_aux(ctx, s, ax, ay, from_bezier, dx, dy);
++		if (!s->toggle)
++		{
++			fz_stroke_flush(ctx, s, s->cap, dash_cap);
++			s->cap = dash_cap;
++			fz_stroke_moveto(ctx, s, ax, ay);
++		}
++		if (is_odd(n) & s->dash_len & 1)
++			s->toggle = !s->toggle;
++		total -= skip;
++		dx = bx - ax;
++		dy = by - ay;
++	}
++
++	/* What is left is at most MAX_DASH_PERIODS_PER_SEGMENT periods. The
++	 * budget only runs out when the numbers have stopped behaving (an
++	 * infinite length, a negative dash): then the loop would not end. */
++	budget = ((int)MAX_DASH_PERIODS_PER_SEGMENT + 1) * s->dash_len;
++	while (total - used > s->dash_list[s->offset] - s->phase && budget-- > 0)
+ 	{
+ 		used += s->dash_list[s->offset] - s->phase;
+ 		ratio = used / total;
+@@ -1366,7 +1426,16 @@ adjust_for_tail:
+ 		tail -= n*s->dash_total;
+ 		if (is_odd(n) & s->dash_len & 1)
+ 			s->toggle = !s->toggle;
+-		while (tail > s->dash_list[s->offset])
++		if (tail >= 2 * s->dash_total)
++		{
++			/* As above: remove what the inexact subtraction left. */
++			n = trunc(tail/s->dash_total);
++			tail = fmodf(tail, s->dash_total);
++			if (is_odd(n) & s->dash_len & 1)
++				s->toggle = !s->toggle;
++		}
++		budget = 2 * s->dash_len + 2;
++		while (tail > s->dash_list[s->offset] && budget-- > 0)
+ 		{
+ 			tail -= s->dash_list[s->offset];
+ 			s->offset++;

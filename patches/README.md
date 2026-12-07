@@ -5,16 +5,27 @@ release tag). Fixes that upstream has not released yet live here as unified
 diffs and are applied at build time, so the submodule is never modified and a
 `git submodule update` cannot lose them.
 
-| Patch | File | What it fixes | Upstream |
-|-------|------|---------------|----------|
-| `mupdf/0001-xps-closepath-number-infinite-loop.patch` | `source/xps/xps-path.c` | Infinite loop in `xps_parse_abbreviated_geometry()` when a number follows a close-path command (`Data="Z 10,10 ..."`). A 1.2 KB XPS pins a CPU forever. | Not reported yet: `docs/upstream/xps-closepath-infinite-loop.md` is the ready-to-file report. |
+| Patch | File | What it fixes | Upstream report |
+|-------|------|---------------|-----------------|
+| `0001-xps-closepath-number-infinite-loop` | `source/xps/xps-path.c` | Infinite loop when a number follows a close-path command (`Data="Z 10,10 ..."`) | `docs/upstream/xps-closepath-infinite-loop.md` |
+| `0002-xps-glyph-indices-infinite-loop` | `source/xps/xps-glyphs.c` | Infinite loop, with memory growth, on a character in `Indices` that the glyph-index syntax has no place for | `docs/upstream/xps-glyph-indices-infinite-loop.md` |
+| `0003-xps-gradient-unbounded-repeats` | `source/xps/xps-gradient.c` | One shading drawn per repeat of a `Repeat`/`Reflect` gradient, billions if the document says so | `docs/upstream/xps-gradient-unbounded-repeats.md` |
+| `0004-xps-tile-grid-overflow` | `source/xps/xps-tile.c` | Tile count overflows `int`, and 1e12 tiles are then drawn one by one | `docs/upstream/xps-tile-grid-overflow.md` |
+| `0005-stroke-dash-huge-lengths` | `source/fitz/draw-path.c` | Rendering a dashed stroke never finishes when a segment is very long or the transform squashes one axis (valid PDFs too) | `docs/upstream/stroke-dash-huge-lengths.md` |
+| `0006-stroke-round-arc-segment-cap` | `source/fitz/draw-path.c` | Round joins, caps and dots are flattened into billions of segments for a huge line width (valid PDFs too). Applies on top of 0005 | `docs/upstream/stroke-round-arc-segment-count.md` |
+
+None of the reports has been filed yet; `docs/upstream/README.md` lists them
+with their reproducers. Each patch has a regression test in
+`src/cancel_test.zig` that an unpatched build does not survive (the tests are
+skipped under `-Dmupdf-patches=false`).
 
 ## How they are applied
 
-`build.zig` calls `addPatchedMupdfSource()` for each patched file. That runs
-`tools/apply_patch.zig` (built for the host, no external `patch` program) on
-the upstream file and compiles the patched copy from the build cache instead of
-the original.
+`build.zig` calls `addPatchedMupdfSource()` for each patched file, with the
+list of its patches in order. That runs `tools/apply_patch.zig` (built for the
+host, no external `patch` program) once per patch and compiles the result from
+the build cache instead of the original, which is taken out of its source
+list.
 
 The applier is strict: every context and removed line must match. When a
 submodule bump changes the patched code, or brings the fix, the build stops
@@ -34,8 +45,10 @@ git checkout source/xps/xps-path.c                     # leave the submodule cle
 ```
 
 Then add an `addPatchedMupdfSource(...)` line in `build.zig` in place of the
-file's entry in its source list, a row in the table above, a regression test,
-and a report under `docs/upstream/`.
+file's entry in its source list (or add the patch to the file's existing
+line: a second patch to the same file is a diff against the file with the
+first one applied), a row in the table above, a regression test, and a report
+under `docs/upstream/`.
 
 ## Dropping a patch
 

@@ -78,6 +78,80 @@ var from_memory = try mupdf.Document.openFromMemory(&ctx, data, "application/pdf
 defer from_memory.deinit();
 ```
 
+## PDF-only uploads
+
+```python
+doc = pymupdf.open("pdf", data)            # or: pymupdf.open(stream=data, filetype="pdf")
+```
+
+This does **not** limit PyMuPDF to PDFs. `filetype` is a hint: MuPDF asks every
+format handler to recognise the content first, and any match outranks the
+declared type. With PyMuPDF 2.2 (MuPDF 1.28.6), `open("pdf", data)` on the
+files in `tests/fixtures/formats` gives:
+
+| Bytes | `open("pdf", data)` | `doc.is_pdf` | `doc.metadata["format"]` |
+|-------|---------------------|--------------|--------------------------|
+| PDF | opens | `True` | `PDF 1.4` |
+| XPS | opens | `False` | `XPS` |
+| SVG | opens | `False` | `SVG` |
+| EPUB | opens | `False` | `EPUB` |
+| FB2 | opens | `False` | `FictionBook2` |
+| HTML | opens | `False` | `HTML5` |
+| DOCX | opens | `False` | `Office document` |
+| CBZ | opens | `False` | `zip` |
+| PNG | opens | `False` | `Image` |
+| plain text | `FileDataError` | | |
+
+(`scripts/repro/pymupdf_filetype_check.py` prints this table.) A service that
+means to accept PDFs therefore also runs MuPDF's XPS, SVG, HTML/EPUB, Office
+and image code on whatever is uploaded, unless it checks `doc.is_pdf` after
+opening, and by then the file has been parsed.
+
+`Document.openFromMemory(&ctx, data, "application/pdf")` behaves the same way,
+for the same reason. To open PDFs only:
+
+```zig
+const data = try std.fs.cwd().readFileAlloc(allocator, "upload.bin", 256 << 20);
+defer allocator.free(data); // borrowed by the document: freed after it
+
+var doc = try mupdf.Document.openPdfFromMemory(&ctx, data); // error.OpenFailed unless it is a PDF
+defer doc.deinit();
+```
+
+Only MuPDF's PDF parser sees the bytes; it still repairs damaged PDFs as
+usual. `openFromMemoryWith(&ctx, data, .{ .magic = ".xps", .strict_format = true })`
+does the same for any other declared type, `batch.Options.strict_format` for
+batches, and the example server has `--pdf-only`.
+
+## Time limits
+
+PyMuPDF has no way to interrupt a call: a page that takes for ever takes the
+thread (and, under the GIL, the interpreter's other threads' turn) with it,
+and the usual workaround is a process per document that can be killed.
+
+```zig
+var token = mupdf.CancelToken{};
+ctx.setCancelToken(&token);
+defer ctx.setCancelToken(null);
+
+var watchdog = mupdf.Watchdog{}; // one thread for any number of tokens
+try watchdog.start();
+defer watchdog.stop();
+
+watchdog.arm(&token, 5 * std.time.ns_per_s);
+defer watchdog.disarm(&token);
+const text = page.getText(allocator) catch |err| switch (err) {
+    error.Timeout => return, // nothing leaked; page, doc and ctx are still usable after token.reset()
+    else => return err,
+};
+defer allocator.free(text);
+```
+
+`token.cancel()` from another thread does the same with `error.Aborted`. This
+is MuPDF's `fz_cookie`, so it stops MuPDF between the operations of a page and
+not inside one; [PROCESSING_LIMITS.md](PROCESSING_LIMITS.md) says what that
+does and does not cover.
+
 ## Extract text
 
 ### Plain text

@@ -7,9 +7,21 @@
 //! exception that escapes a fz_try aborts the process (exit 1), so simply
 //! finishing the loop is the pass criterion.
 //!
+//! Hangs: a monitor thread ends the process (exit 3) when one mutant takes
+//! longer than `hang_limit_s`, naming the iteration; the mutant is in
+//! zig-out/fuzz-current.pdf. Without it a hang looked like a slow run.
+//!
+//! Cancellation: MuPDF runs on a counting allocator, and for one mutant in
+//! four a `CancelToken` on the context fires at a random allocation, so
+//! calls are stopped half-way on arbitrary input. The summary reports how
+//! often that happened and how much MuPDF memory is still allocated once
+//! the context is gone (a leak in an abort path shows up there).
+//!
 //! Usage:
-//!   zig build fuzz -- [iterations] [seed] [corpus_dir]
+//!   zig build fuzz -- [iterations] [seed] [corpus_dir] [cancel_every]
 //!   zig-out/bin/mupdf-fuzz 3000 1 tests/fixtures
+//!
+//! `cancel_every`: cancel one mutant in this many (default 4; 0 = never).
 
 const std = @import("std");
 const mupdf = @import("mupdf");
@@ -17,6 +29,11 @@ const mupdf = @import("mupdf");
 const max_pages_per_doc = 3;
 const max_render_pixels: f32 = 2_000_000;
 const max_images_per_page = 8;
+const common = @import("fuzz_common.zig");
+const HangMonitor = common.HangMonitor;
+const Tripwire = common.Tripwire;
+/// Longest one mutant may take before the run is declared hung.
+const hang_limit_s = 60;
 
 var quiet_messages: usize = 0;
 
@@ -75,6 +92,13 @@ fn mutate(rng: std.Random, src: []const u8, out: *std.ArrayListUnmanaged(u8), al
 }
 
 fn exercise(ctx: *mupdf.Context, data: []const u8, alloc: std.mem.Allocator) void {
+    // The PDF-only open: whatever the bytes are, only the PDF parser runs.
+    if (mupdf.Document.openPdfFromMemory(ctx, data)) |opened| {
+        var strict = opened;
+        _ = val(strict.pageCount());
+        strict.deinit();
+    } else |_| {}
+
     var doc = mupdf.Document.openFromMemory(ctx, data, "application/pdf") catch return;
     defer doc.deinit();
 
@@ -142,6 +166,7 @@ pub fn main() !void {
     const iterations = if (args.next()) |s| try std.fmt.parseInt(usize, s, 10) else 3000;
     const seed = if (args.next()) |s| try std.fmt.parseInt(u64, s, 10) else 1;
     const corpus_dir = args.next() orelse "tests/fixtures";
+    const cancel_every = if (args.next()) |s| try std.fmt.parseInt(u32, s, 10) else 4;
 
     // Load corpus.
     var corpus = std.ArrayListUnmanaged([]u8){};
@@ -166,13 +191,29 @@ pub fn main() !void {
     }.lt);
     if (corpus.items.len == 0) return error.EmptyCorpus;
 
-    var ctx = try mupdf.Context.init();
-    defer ctx.deinit();
+    // MuPDF allocates through a counting allocator: it gives the tripwire
+    // its allocation points and the final count of what was never freed.
+    var tracking = mupdf.testing.TrackingAllocator.init(std.heap.c_allocator);
+    var tripwire = Tripwire{};
+    tracking.on_alloc = Tripwire.onAlloc;
+    tracking.on_alloc_ctx = &tripwire;
+    var ctx = try mupdf.Context.initWithOptions(tracking.fzAlloc(), null, mupdf.Context.default_store_size);
     mupdf.c.c.fz_set_error_callback(ctx.ptr, onMessage, null);
     mupdf.c.c.fz_set_warning_callback(ctx.ptr, onMessage, null);
+    ctx.setCancelToken(&tripwire.token);
+
+    var monitor = HangMonitor{ .timer = try std.time.Timer.start(), .limit_s = hang_limit_s, .input_path = "zig-out/fuzz-current.pdf" };
+    const monitor_thread = try std.Thread.spawn(.{}, HangMonitor.run, .{&monitor});
 
     var prng = std.Random.DefaultPrng.init(seed);
     const rng = prng.random();
+    // A second stream for the cancellation choices, so the mutants of a
+    // given seed are the ones they always were.
+    var cancel_prng = std.Random.DefaultPrng.init(seed ^ 0x9e3779b97f4a7c15);
+    const cancel_rng = cancel_prng.random();
+    var cancelled: usize = 0;
+    // Allocations a mutant typically needs: where to aim the tripwire.
+    var typical_allocs: usize = 64;
     var buf = std.ArrayListUnmanaged(u8){};
     defer buf.deinit(alloc);
 
@@ -184,8 +225,25 @@ pub fn main() !void {
         // Record the mutant being processed so a crash can be reproduced.
         std.fs.cwd().writeFile(.{ .sub_path = "zig-out/fuzz-current.pdf", .data = buf.items }) catch {};
         std.debug.print("iter {d}\n", .{iter});
+        monitor.begin(iter);
+
+        const allocs_before = tracking.allocations;
+        const trip = cancel_every != 0 and cancel_rng.uintLessThan(u32, cancel_every) == 0;
+        if (trip) tripwire.trip_at = allocs_before + 1 + cancel_rng.uintLessThan(usize, 2 * typical_allocs);
         exercise(&ctx, buf.items, alloc);
+        tripwire.trip_at = 0;
+        if (tripwire.token.isCancelled()) {
+            cancelled += 1;
+            tripwire.token.reset();
+        } else if (!trip) {
+            typical_allocs = @max(16, (typical_allocs * 7 + (tracking.allocations - allocs_before)) / 8);
+        }
     }
     const secs = @as(f64, @floatFromInt(timer.read())) / 1e9;
-    std.debug.print("fuzz: completed {d}/{d} iterations in {d:.1}s, 0 aborts ({d} MuPDF errors/warnings handled)\n", .{ iterations, iterations, secs, quiet_messages });
+    monitor.done.store(true, .monotonic);
+    monitor_thread.join();
+
+    ctx.deinit();
+    std.debug.print("fuzz: completed {d}/{d} iterations in {d:.1}s, 0 aborts, 0 hangs (limit {d} s per mutant) ({d} MuPDF errors/warnings handled)\n", .{ iterations, iterations, secs, hang_limit_s, quiet_messages });
+    std.debug.print("fuzz: {d} mutants were cancelled at a random point inside a call; MuPDF memory still allocated after the context was dropped: {d} blocks, {d} bytes\n", .{ cancelled, tracking.live_blocks, tracking.live_bytes });
 }

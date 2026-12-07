@@ -22,8 +22,23 @@ const support = @import("testing.zig");
 /// 4 pages that each take practically forever to interpret
 /// (scripts/repro/make_slow_pdf_fixture.py).
 const slow_pdf_path = "tests/fixtures/slow/nested_forms.pdf";
-/// `Data="Z 10,10 L ..."` (scripts/repro/make_xps_closepath_fixture.py).
+/// `Data="Z 10,10 L ..."`: the KHU-28 reproducer.
 const xps_loop_path = "tests/fixtures/malformed_xps_closepath_loop.xps";
+/// One per XPS patch (scripts/repro/make_xps_hang_fixtures.py): upstream
+/// MuPDF 1.28.6 does not come back from interpreting any of these pages.
+const xps_stall_fixtures = [_][]const u8{
+    xps_loop_path, // patches/mupdf/0001
+    "tests/fixtures/malformed_xps_glyph_indices_loop.xps", // 0002
+    "tests/fixtures/malformed_xps_gradient_repeats.xps", // 0003
+    "tests/fixtures/malformed_xps_tile_grid_overflow.xps", // 0004
+};
+/// Valid PDFs that stall upstream's renderer inside one stroke
+/// (scripts/repro/make_rasteriser_stall_fixtures.py; patches 0005 and 0006).
+const stroke_stall_fixtures = [_][]const u8{
+    "tests/fixtures/slow/stroke_dash_huge_line.pdf",
+    "tests/fixtures/slow/stroke_dash_squashed_axis.pdf",
+    "tests/fixtures/slow/stroke_round_join_huge_width.pdf",
+};
 
 /// Upper bound for "returned promptly". The deadlines below are 20 to 50 ms;
 /// without them the calls would run for years.
@@ -82,6 +97,10 @@ const Op = enum {
     count_images,
     image_info,
 };
+
+/// `hashPixmap` of the page in "ordinary dashes and round joins" at scale 2,
+/// rendered by a `-Dmupdf-patches=false` build.
+const ordinary_strokes_hash: u64 = 14390445738570639174;
 
 fn hashBytes(bytes: []const u8) u64 {
     return std.hash.Wyhash.hash(0, bytes);
@@ -194,6 +213,118 @@ test "XPS: a number after close-path no longer loops forever (the KHU-28 reprodu
     const data = try readFile(xps_loop_path);
     defer testing.allocator.free(data);
     try exerciseXps(data);
+}
+
+test "XPS: every page that stalled upstream MuPDF is now processed promptly" {
+    if (!build_options.mupdf_patches) return error.SkipZigTest;
+
+    for (xps_stall_fixtures) |path| {
+        const data = try readFile(path);
+        defer testing.allocator.free(data);
+        var timer = try std.time.Timer.start();
+        try exerciseXps(data);
+        try testing.expect(timer.read() < prompt_ns);
+    }
+}
+
+test "XPS: unparsable glyph indices are skipped and the text survives" {
+    if (!build_options.mupdf_patches) return error.SkipZigTest;
+
+    const cases = [_][]const u8{ "x", "5x", ",x", ",1,x", "(1:1)x;3", "1,2,3,4", ";;x;;", "?", "1;x;2", "(", "(x", " ", "1 2" };
+    for (cases) |indices| {
+        const page_xml = try std.fmt.allocPrint(testing.allocator, "<FixedPage xmlns=\"http://schemas.microsoft.com/xps/2005/06\" Width=\"200\" Height=\"100\" xml:lang=\"en\"><Glyphs FontUri=\"/font.ttf\" FontRenderingEmSize=\"12\" OriginX=\"10\" OriginY=\"20\" UnicodeString=\"AB\" Indices=\"{s}\" Fill=\"#000000\"/></FixedPage>", .{indices});
+        defer testing.allocator.free(page_xml);
+        const data = try support.xpsDocument(testing.allocator, page_xml);
+        defer testing.allocator.free(data);
+        try exerciseXps(data);
+
+        var ctx = try Context.init();
+        defer ctx.deinit();
+        c.c.fz_set_warning_callback(ctx.ptr, null, null);
+        c.c.fz_set_error_callback(ctx.ptr, null, null);
+        var doc = try Document.openFromMemory(&ctx, data, ".xps");
+        defer doc.deinit();
+        var page = try doc.loadPage(0);
+        defer page.deinit();
+        const text = try page.getText(testing.allocator);
+        defer testing.allocator.free(text);
+        // The characters still come from UnicodeString.
+        try testing.expect(std.mem.indexOf(u8, text, "A") != null);
+    }
+}
+
+test "renderer: strokes that stalled upstream MuPDF render promptly" {
+    if (!build_options.mupdf_patches) return error.SkipZigTest;
+
+    for (stroke_stall_fixtures) |path| {
+        var ctx = try Context.init();
+        defer ctx.deinit();
+        var doc = try Document.open(&ctx, path);
+        defer doc.deinit();
+        try testing.expect(doc.isPdf());
+        var page = try doc.loadPage(0);
+        defer page.deinit();
+
+        var timer = try std.time.Timer.start();
+        var pix = try page.toPixmap(1, 0);
+        defer pix.deinit();
+        try testing.expectEqual(@as(i32, 200), pix.width());
+        try testing.expectEqual(@as(i32, 100), pix.height());
+        var gray = try page.render(.{ .dpi = 144, .colorspace = .gray });
+        gray.deinit();
+        try testing.expect(timer.read() < prompt_ns);
+        // The other page operations never rasterise strokes.
+        try testing.expect(try page.hasDrawings());
+        try testing.expectEqual(@as(usize, 1), try page.countDrawings());
+    }
+}
+
+test "renderer: a dashed stroke whose lengths are not finite still ends" {
+    if (!build_options.mupdf_patches) return error.SkipZigTest;
+
+    // An infinite scale on the canvas: the dasher's lengths become infinite
+    // and its loop would never see the end of the segment (patch 0005).
+    const page_xml =
+        "<FixedPage xmlns=\"http://schemas.microsoft.com/xps/2005/06\" Width=\"200\" Height=\"100\" xml:lang=\"en\">" ++
+        "<Canvas RenderTransform=\"-Infinity,0,0,1,0,0\">" ++
+        "<Path Stroke=\"#000000\" StrokeDashArray=\"25.531\" RenderTransform=\"1,0,103,1,0,0\"><Path.Data><PathGeometry>" ++
+        "<PathFigure StartPoint=\"0,0\"><PolyQuadraticBezierSegment Points=\"137,-1000000 2e19,107.337\"/></PathFigure>" ++
+        "</PathGeometry></Path.Data></Path></Canvas></FixedPage>";
+    const data = try support.xpsDocument(testing.allocator, page_xml);
+    defer testing.allocator.free(data);
+
+    var timer = try std.time.Timer.start();
+    try exerciseXps(data);
+    // Negative dash lengths, which XPS lets through, must end too.
+    const negative = try support.xpsDocument(testing.allocator, "<FixedPage xmlns=\"http://schemas.microsoft.com/xps/2005/06\" Width=\"200\" Height=\"100\" xml:lang=\"en\">" ++
+        "<Path Data=\"M 0,0 L 150,80 C 1e30,0 0,1e30 20,20\" Stroke=\"#000000\" StrokeDashArray=\"-14 1 145 -1e30 2e30\"/></FixedPage>");
+    defer testing.allocator.free(negative);
+    try exerciseXps(negative);
+    try testing.expect(timer.read() < 4 * prompt_ns);
+}
+
+test "renderer: ordinary dashes and round joins are drawn as before" {
+    // Reference pixels from an unpatched MuPDF 1.28.6: the patches only act
+    // on lengths and widths far outside anything a page can show.
+    const content =
+        "[6 4] 0 d 2 w 10 20 m 190 20 l S " ++ // dashed line
+        "[1 3 5] 2 d 1 w 10 40 m 60 60 110 20 190 40 c S " ++ // odd dash list on a curve
+        "[] 0 d 8 w 1 j 1 J 20 90 m 60 60 l 100 90 l S " ++ // round joins and caps
+        "[3 3] 0 d 4 w 1 j 120 90 m 150 60 l 180 90 l S"; // dashed, round joins
+    const pdf = try std.fmt.allocPrint(testing.allocator, "%PDF-1.7\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Contents 4 0 R /Resources << >> >>\nendobj\n4 0 obj\n<< /Length {d} >>\nstream\n{s}\nendstream\nendobj\ntrailer\n<< /Root 1 0 R >>\n", .{ content.len, content });
+    defer testing.allocator.free(pdf);
+
+    var ctx = try Context.init();
+    defer ctx.deinit();
+    c.c.fz_set_warning_callback(ctx.ptr, null, null);
+    c.c.fz_set_error_callback(ctx.ptr, null, null);
+    var doc = try Document.openPdfFromMemory(&ctx, pdf);
+    defer doc.deinit();
+    var page = try doc.loadPage(0);
+    defer page.deinit();
+    var pix = try page.toPixmap(2, 0);
+    defer pix.deinit();
+    try testing.expectEqual(ordinary_strokes_hash, hashPixmap(&pix));
 }
 
 test "XPS: malformed abbreviated path geometry always terminates" {
