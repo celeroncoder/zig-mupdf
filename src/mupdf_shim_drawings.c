@@ -41,11 +41,19 @@
  * through fz_fill_path/fz_stroke_path, which disable the device, and is
  * caught here, so nothing reaches Zig.
  *
+ * The cookie is the context's cancel cookie when one is attached
+ * (mupdf_shim_cancel.h), so a caller's cancellation or deadline stops the
+ * run too; otherwise a local one. A run that stopped without finding a path
+ * was cancelled and fails. The device's own abort is taken back afterwards,
+ * so finding a path does not cancel the caller's later calls.
+ *
  * This file includes the real MuPDF headers, so it must not include the shim
  * headers (they replace mupdf/fitz/font.h with an opaque fz_font).
  */
 
 #include "mupdf/fitz.h"
+
+#include "mupdf_shim_cancel.h"
 
 #include <string.h>
 
@@ -393,7 +401,9 @@ static void drawings_drop_device(fz_context *ctx, fz_device *dev_)
 static int run_drawings_device(fz_context *ctx, fz_page *page, int count_mode, long long *out)
 {
     drawings_device *dev = NULL;
-    fz_cookie cookie;
+    mupdf_shim_cancel *cancel;
+    fz_cookie local_cookie;
+    fz_cookie *cookie;
     int failed = 0;
 
     fz_var(dev);
@@ -402,7 +412,9 @@ static int run_drawings_device(fz_context *ctx, fz_page *page, int count_mode, l
     if (ctx == NULL || page == NULL)
         return -1;
 
-    memset(&cookie, 0, sizeof cookie);
+    memset(&local_cookie, 0, sizeof local_cookie);
+    cancel = mupdf_shim_get_cancel(ctx);
+    cookie = cancel ? &cancel->cookie : &local_cookie;
 
     fz_try(ctx)
     {
@@ -430,9 +442,13 @@ static int run_drawings_device(fz_context *ctx, fz_page *page, int count_mode, l
         dev->super.begin_layer = noop_begin_layer;
         dev->super.end_layer = noop_end_layer;
         dev->count_mode = count_mode;
-        dev->cookie = &cookie;
+        dev->cookie = cookie;
 
-        fz_run_page(ctx, page, &dev->super, fz_identity, &cookie);
+        mupdf_shim_throw_if_cancelled(ctx);
+        fz_run_page(ctx, page, &dev->super, fz_identity, cookie);
+        /* Stopped by the caller rather than by a path: there is no answer. */
+        if (!dev->found)
+            mupdf_shim_throw_if_cancelled(ctx);
         fz_close_device(ctx, &dev->super);
     }
     fz_catch(ctx)
@@ -443,6 +459,16 @@ static int run_drawings_device(fz_context *ctx, fz_page *page, int count_mode, l
             fz_ignore_error(ctx);
         else
             failed = 1;
+    }
+
+    /* found_path() set abort on the caller's cookie to end the run. Take it
+     * back, unless the caller cancelled in the meantime: `reason` is set
+     * before `abort`, so re-reading it after the clear cannot lose one. */
+    if (cancel != NULL && dev != NULL && dev->found && !count_mode)
+    {
+        __atomic_store_n(&cancel->cookie.abort, 0, __ATOMIC_SEQ_CST);
+        if (__atomic_load_n(&cancel->reason, __ATOMIC_SEQ_CST) != MUPDF_SHIM_CANCEL_NONE)
+            __atomic_store_n(&cancel->cookie.abort, 1, __ATOMIC_SEQ_CST);
     }
 
     if (!failed)

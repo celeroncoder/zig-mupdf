@@ -1,0 +1,83 @@
+diff --git a/source/xps/xps-tile.c b/source/xps/xps-tile.c
+index b1e172d..48cfd19 100644
+--- a/source/xps/xps-tile.c
++++ b/source/xps/xps-tile.c
+@@ -28,6 +28,12 @@
+ 
+ #define TILE
+ 
++/* Largest tile row/column number: keeps the grid, and differences within
++ * it, well inside an int. */
++#define MAX_TILE_INDEX 1e8f
++/* Most tiles drawn one at a time, for devices that cannot tile. */
++#define MAX_TILES_DRAWN_SINGLY (1 << 20)
++
+ /*
+  * Parse a tiling brush (visual and image brushes at this time) common
+  * properties. Use the callback to draw the individual tiles.
+@@ -196,16 +202,37 @@ xps_parse_tiling_brush(fz_context *ctx, xps_document *doc, fz_matrix ctm, fz_rec
+ 	if (tile_mode != TILE_NONE)
+ 	{
+ 		int x0, y0, x1, y1;
++		float fx0, fy0, fx1, fy1;
++		double tiles;
+ 		fz_matrix invctm;
+ 		invctm = fz_invert_matrix(ctm);
+ 		area = fz_transform_rect(area, invctm);
+-		x0 = floorf(area.x0 / xstep);
+-		y0 = floorf(area.y0 / ystep);
+-		x1 = ceilf(area.x1 / xstep);
+-		y1 = ceilf(area.y1 / ystep);
++		fx0 = floorf(area.x0 / xstep);
++		fy0 = floorf(area.y0 / ystep);
++		fx1 = ceilf(area.x1 / xstep);
++		fy1 = ceilf(area.y1 / ystep);
++
++		/* The document decides how many tiles cover the area (a huge
++		 * path, a tiny viewport). Outside this range the int
++		 * conversions and the tile count overflow, the count can come
++		 * out as <= 1, and the loop below then runs over billions of
++		 * tiles. (The test is false for NaN too.) */
++		if (fx0 >= -MAX_TILE_INDEX && fy0 >= -MAX_TILE_INDEX && fx1 <= MAX_TILE_INDEX && fy1 <= MAX_TILE_INDEX)
++		{
++			x0 = fx0;
++			y0 = fy0;
++			x1 = fx1;
++			y1 = fy1;
++		}
++		else
++		{
++			fz_warn(ctx, "not drawing tiles: tile grid out of range");
++			x0 = y0 = x1 = y1 = 0;
++		}
++		tiles = (double)(x1 - x0) * (double)(y1 - y0);
+ 
+ #ifdef TILE
+-		if (((x1 - x0) * (y1 - y0) > 1) && !(dev->hints & FZ_NO_TILING))
++		if ((tiles > 1) && !(dev->hints & FZ_NO_TILING))
+ #else
+ 		if (0)
+ #endif
+@@ -217,6 +244,10 @@ xps_parse_tiling_brush(fz_context *ctx, xps_document *doc, fz_matrix ctm, fz_rec
+ 			xps_paint_tiling_brush(ctx, doc, ctm, viewbox, tile_mode, &c);
+ 			fz_end_tile(ctx, dev);
+ 		}
++		else if (tiles > MAX_TILES_DRAWN_SINGLY)
++		{
++			fz_warn(ctx, "not drawing tiles: too many to draw one by one");
++		}
+ 		else
+ 		{
+ 			int x, y;
+@@ -224,7 +255,10 @@ xps_parse_tiling_brush(fz_context *ctx, xps_document *doc, fz_matrix ctm, fz_rec
+ 			{
+ 				for (x = x0; x < x1; x++)
+ 				{
+-					fz_matrix ttm = fz_pre_translate(ctm, xstep * x, ystep * y);
++					fz_matrix ttm;
++					if (doc->cookie && doc->cookie->abort)
++						break;
++					ttm = fz_pre_translate(ctm, xstep * x, ystep * y);
+ 					xps_paint_tiling_brush(ctx, doc, ttm, viewbox, tile_mode, &c);
+ 				}
+ 			}

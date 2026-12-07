@@ -13,6 +13,7 @@
 
 #include "mupdf_shim_image_info.h"
 #include "mupdf_shim_images.h"
+#include "mupdf_shim_cancel.h"
 
 #include <string.h>
 
@@ -149,7 +150,7 @@ int mupdf_shim_page_drawn_images(fz_context *ctx, fz_page *page, int hashes, mup
 
         text = fz_new_stext_page(ctx, bounds);
         dev = fz_new_stext_device(ctx, text, &opts);
-        fz_run_page(ctx, page, dev, ctm, NULL);
+        mupdf_shim_run_page(ctx, page, dev, ctm);
         fz_close_device(ctx, dev);
 
         for (block = text->first_block; block; block = block->next)
@@ -262,7 +263,7 @@ int mupdf_shim_page_count_drawn_images(fz_context *ctx, fz_page *page)
         dev->super.fill_image = count_fill_image;
         dev->super.fill_image_mask = count_fill_image_mask;
         dev->super.fill_shade = count_fill_shade;
-        fz_run_page(ctx, page, &dev->super, fz_identity, NULL);
+        mupdf_shim_run_page(ctx, page, &dev->super, fz_identity);
         fz_close_device(ctx, &dev->super);
         count = dev->count;
     }

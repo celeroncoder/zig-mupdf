@@ -18,6 +18,7 @@ High-performance PDF processing library for Zig, wrapping the [MuPDF](https://mu
 - **Parallel batch operations** -- `mupdf.batch.textAll` / `renderAll` fan the pages of a document out over every CPU core, in page order, with per-page error isolation
 - **Thread safety** -- `Context.initThreadSafe()` + `clone()` for multi-threaded use
 - **Crash-safe on malformed input** -- every throwing MuPDF call is wrapped in `fz_try`; fuzzed with `zig build fuzz`
+- **Bounded on hostile input** -- `CancelToken` / `Watchdog` stop any page operation at a deadline (`error.Timeout`), `Document.openPdfFromMemory` refuses everything that is not a PDF, and six MuPDF endless-loop bugs are patched (see [docs/PROCESSING_LIMITS.md](docs/PROCESSING_LIMITS.md))
 - **HTTP server** -- multi-threaded server with `/info`, `/text`, `/text-all`, `/search`, `/render` endpoints, request timeouts and size limits
 
 ## Quick Start
@@ -194,8 +195,13 @@ Each worker also keeps recently used documents open, keyed by their bytes (a hit
 | `--doc-cache N` | `64` | Per-worker document cache budget in MiB (`0` disables it) |
 | `--doc-cache-entries N` | `8` | Max documents cached per worker |
 | `--shared-store` | off | Clone all worker contexts from one `initThreadSafe()` base (shared store and caches) instead of independent contexts |
+| `--process-timeout-ms N` | `30000` | Processing deadline per request, from the moment a worker picks it up. Past it the client gets `422` with `{"error":"Processing deadline exceeded"}` and the worker carries on (`0` disables it) |
+| `--stuck-exit-ms N` | `60000` | Exit with status 70 when a worker is still busy N ms after its deadline fired, so that a supervisor restarts the server (`0` = never). See below |
+| `--pdf-only` | off | Open uploads with the PDF parser only; anything else gets `400`. Without it MuPDF opens whatever the content is (XPS, SVG, EPUB, HTML, Office, images), whatever the client calls it |
 
 Malformed requests get `400` (bad or conflicting `Content-Length`, or a body shorter than `Content-Length`). Chunked uploads get `411`. PDFs with a broken page tree get `422`.
+
+**Untrusted uploads.** A request that is still being processed after `--process-timeout-ms` is stopped and answered with `422 Unprocessable Entity` (not `503`: that means "busy, try again" here, and the same file would only run into the deadline again). The document is dropped from the worker's cache; the worker, its MuPDF context and the rest of its cache are untouched. The deadline is cooperative: MuPDF checks it between the drawing operations of a page, not inside one. A single huge image decode, path fill or document repair therefore runs to its end, and a MuPDF bug that loops inside one operation is not interrupted at all. `--stuck-exit-ms` is the backstop for that: the server logs the stuck worker and exits, on the assumption that something restarts it (requests in flight on other workers are lost with it). Run it under a supervisor, or set `--stuck-exit-ms 0` and accept a pinned core. If the service only expects PDFs, run it with `--pdf-only`. [docs/PROCESSING_LIMITS.md](docs/PROCESSING_LIMITS.md) has the details.
 
 ```bash
 # PDF metadata
@@ -258,6 +264,9 @@ See [benchmarks/BENCHMARK_REPORT.md](benchmarks/BENCHMARK_REPORT.md) for methodo
 Document.open(ctx, path)                    // Open from file
 Document.openFromMemory(ctx, data, magic)   // Open from memory, ZERO-COPY: `data` must outlive the document (see below)
 Document.openFromMemoryCopy(ctx, data, magic) // Open from a private copy; `data` may be freed right away
+Document.openPdfFromMemory(ctx, data)       // Open as PDF and nothing else (zero-copy). The calls above let MuPDF pick the format from the content
+Document.openFromMemoryWith(ctx, data, .{ .magic = ".xps", .strict_format = true, .copy = false }) // Any declared type, binding
+ctx.setCancelToken(&token)                  // CancelToken: token.cancel() / a Watchdog deadline stops page operations with error.Aborted / error.Timeout
 doc.pageCount()                             // Number of pages (Error!i32: fails on broken page trees)
 doc.loadPage(n)                             // Load page by index
 doc.getMetadata(key, allocator)             // Single metadata value
@@ -333,7 +342,9 @@ cd zig-mupdf
 zig build                           # Debug build
 zig build -Doptimize=ReleaseFast    # Release build
 zig build test                      # Run tests
-zig build fuzz -- 3000 1            # Mutation fuzz loop (iterations, seed[, corpus dir])
+zig build fuzz -- 3000 1            # Mutation fuzz loop (iterations, seed[, corpus dir[, cancel one mutant in N]])
+zig build fuzz-xps -- 200000 1      # Structure-aware XPS page fuzz loop (iterations, seed[, full|no-render|no-dash])
+zig build bench-cancel -Doptimize=ReleaseFast -- examples/example.pdf 0 200   # Cost of an idle CancelToken per page operation
 zig build bench-engine -Doptimize=ReleaseFast -- examples/example.pdf 30   # In-process engine timings
 zig build bench-open-render -Doptimize=ReleaseFast -- examples/example.pdf 20 0 2   # Per-phase open/load/render timings (no PNG)
 zig build bench-batch -Doptimize=ReleaseFast -- text examples/example.pdf 2 10   # All-pages text with 2 threads (0 = sequential)
@@ -347,6 +358,7 @@ Build options:
 | `-Doptimize=` | `Debug` | Use `ReleaseFast` for serving and benchmarks |
 | `-Dcjk-fonts=false` | `true` | Leave out the Droid Sans Fallback CJK font (3.6 MB). CJK text in fonts that are not embedded is then extracted as wrong characters |
 | `-Dhtml=false` | `true` | Leave out MuPDF's HTML engine and HarfBuzz (2.6 MB, and a clean build is 2 to 4 times faster). EPUB, MOBI, FB2, HTML, TXT and Office files then fail to open, and rich-text form fields without an appearance stream extract differently from PyMuPDF |
+| `-Dmupdf-patches=false` | `true` | Compile the vendored MuPDF without the fixes in `patches/mupdf` (see `patches/README.md`). Only for reproducing the upstream bugs: such a build hangs on the files in `tests/fixtures/malformed_xps_*` and `tests/fixtures/slow/stroke_*` |
 | `-Dsanitize-mupdf=true` | `false` | Compile the vendored MuPDF C code with UBSan. Off by default because upstream MuPDF trips UBSan on ordinary input (misaligned XML allocator, signed overflows). Zig code always keeps its safety checks |
 
 With both options on, the text extracted is byte-identical to PyMuPDF's on every document compared; [docs/BUILD_OPTIONS.md](docs/BUILD_OPTIONS.md) has the measured cost of each (binary size, memory, speed, build time).
@@ -373,12 +385,18 @@ docs/
   FEATURE_PARITY.md  What PyMuPDF offers vs what is here
   MIGRATION.md       PyMuPDF -> zig-mupdf recipes (snippets compiled by the tests)
   BUILD_OPTIONS.md   -Dcjk-fonts and -Dhtml: what they change and what they cost
+  PROCESSING_LIMITS.md  Deadlines, cancellation, PDF-only opens: what bounds a hostile file
+  upstream/          MuPDF bug reports, ready to file
+patches/mupdf/       Fixes to the vendored MuPDF, applied at build time (patches/README.md)
+tools/apply_patch.zig  The build-time patch applier
 examples/
   pdf_info.zig      CLI example
   server.zig        HTTP server
   example.pdf       Sample PDF for testing
 tests/
   fuzz.zig          Mutation fuzz loop (zig build fuzz)
+  fuzz_xps.zig      Structure-aware XPS page fuzz loop (zig build fuzz-xps)
+  fixtures/slow/    Small valid PDFs that take for ever without a deadline or a patch
   fixtures/         Test PDFs, crafted malformed PDFs, one sample per format
   fixtures/pymupdf_text/  Generated corpus with PyMuPDF's get_text("text") output
 scripts/text_parity.py    Generates that corpus and diffs zig-mupdf against PyMuPDF

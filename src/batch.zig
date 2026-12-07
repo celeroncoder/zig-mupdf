@@ -58,6 +58,7 @@ const c = @import("c.zig");
 const Error = @import("error.zig").Error;
 const Context = @import("context.zig").Context;
 const Document = @import("document.zig").Document;
+const CancelToken = @import("cancel.zig").CancelToken;
 
 /// Hard cap on worker threads, regardless of CPU count or `Options.max_threads`.
 pub const max_threads_cap: usize = 64;
@@ -89,6 +90,18 @@ pub const Options = struct {
     /// stderr. Every worker opens the document, so a file that needs repair
     /// otherwise prints its warnings once per worker.
     quiet: bool = false,
+    /// Open with the handler of the declared type (`magic`) only, instead of
+    /// letting MuPDF pick one from the content; see
+    /// `OpenOptions.strict_format`. With `magic = "application/pdf"` only
+    /// PDFs open.
+    strict_format: bool = false,
+    /// Stops the whole batch when it fires: pages being processed are
+    /// interrupted, no further page is started, and the call fails with
+    /// `error.Timeout` or `error.Aborted` instead of returning a result.
+    /// Every worker gets its own token linked to this one, so one `cancel()`
+    /// or `Watchdog` deadline covers all threads. The token must outlive the
+    /// call; it is not attached to anything afterwards.
+    cancel: ?*CancelToken = null,
 };
 
 /// One page's batch outcome.
@@ -247,7 +260,7 @@ fn openForBatch(ctx: *Context, data: []const u8, magic: []const u8, opts: Option
         c.c.fz_set_warning_callback(ctx.ptr, null, null);
         c.c.fz_set_error_callback(ctx.ptr, null, null);
     }
-    var doc = try ctx.openDocumentFromMemory(data, magic);
+    var doc = try Document.openFromMemoryWith(ctx, data, .{ .magic = magic, .strict_format = opts.strict_format });
     errdefer doc.deinit();
     if (try doc.needsPassword()) {
         const password = opts.password orelse return Error.NeedsPassword;
@@ -269,8 +282,17 @@ fn runBatch(
     const thread_limit = @min(max_threads_cap, if (opts.max_threads > 0) opts.max_threads else std.Thread.getCpuCount() catch 1);
     const store_per_thread = @max(opts.max_store / thread_limit, min_store_per_thread);
 
+    if (opts.cancel) |parent| try parent.check();
+
     var ctx = try Context.initWithOptions(null, null, store_per_thread);
     defer ctx.deinit();
+    // This thread's own token, fired by the caller's (see Options.cancel).
+    var token = CancelToken{};
+    if (opts.cancel) |parent| {
+        parent.link(&token);
+        ctx.setCancelToken(&token);
+    }
+    defer if (opts.cancel) |parent| parent.unlink(&token);
     var doc = try openForBatch(&ctx, data, magic, opts);
     defer doc.deinit();
 
@@ -311,6 +333,15 @@ fn runBatch(
     drain(&job, &doc);
     for (threads[0..spawned]) |t| t.join();
 
+    if (opts.cancel) |parent| {
+        if (parent.err()) |e| {
+            for (outcomes) |o| {
+                if (o.data) |d| allocator.free(d);
+            }
+            return e; // errdefer frees `outcomes`
+        }
+    }
+
     return .{
         .allocator = allocator,
         .pages = outcomes,
@@ -324,6 +355,12 @@ fn runBatch(
 fn workerMain(job: *Job) void {
     var ctx = Context.initWithOptions(null, null, job.store_per_thread) catch return;
     defer ctx.deinit();
+    var token = CancelToken{};
+    if (job.opts.cancel) |parent| {
+        parent.link(&token);
+        ctx.setCancelToken(&token);
+    }
+    defer if (job.opts.cancel) |parent| parent.unlink(&token);
     var doc = openForBatch(&ctx, job.data, job.magic, job.opts) catch return;
     defer doc.deinit();
     drain(job, &doc);
@@ -334,6 +371,9 @@ fn workerMain(job: *Job) void {
 fn drain(job: *Job, doc: *Document) void {
     var did_work = false;
     while (true) {
+        if (job.opts.cancel) |parent| {
+            if (parent.isCancelled()) break; // the batch fails as a whole
+        }
         const idx = job.next.fetchAdd(1, .monotonic);
         if (idx >= job.outcomes.len) break;
         did_work = true;

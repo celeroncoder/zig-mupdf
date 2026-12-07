@@ -12,6 +12,7 @@ pub const c = @cImport({
     @cInclude("mupdf_shim_drawings.h");
     @cInclude("mupdf_shim_images.h");
     @cInclude("mupdf_shim_image_info.h");
+    @cInclude("mupdf_shim_cancel.h");
 });
 
 // Re-export commonly used types for convenience

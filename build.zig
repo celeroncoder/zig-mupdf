@@ -32,7 +32,13 @@ pub fn build(b: *std.Build) void {
     const cjk_fonts = b.option(bool, "cjk-fonts", "Bundle the Droid Sans Fallback CJK font, as PyMuPDF does (default: " ++ (if (default_cjk_fonts) "true" else "false") ++ ")") orelse default_cjk_fonts;
     const html = b.option(bool, "html", "Build MuPDF's HTML engine: EPUB/MOBI/FB2/HTML/TXT/Office input and rich text in forms (default: " ++ (if (default_html) "true" else "false") ++ ")") orelse default_html;
 
+    // Fixes to the vendored MuPDF carried as patches/mupdf/*.patch until they
+    // are released upstream (see patches/README.md). Off only to reproduce an
+    // upstream bug: an unpatched build hangs on tests/fixtures/malformed_xps_closepath_loop.xps.
+    const mupdf_patches = b.option(bool, "mupdf-patches", "Apply patches/mupdf/*.patch to the vendored MuPDF (default: true)") orelse true;
+
     const build_options = b.addOptions();
+    build_options.addOption(bool, "mupdf_patches", mupdf_patches);
     build_options.addOption(bool, "cjk_fonts", cjk_fonts);
     build_options.addOption(bool, "html", html);
 
@@ -531,7 +537,6 @@ pub fn build(b: *std.Build) void {
             "source/fitz/draw-glyph.c",
             "source/fitz/draw-mesh.c",
             "source/fitz/draw-paint.c",
-            "source/fitz/draw-path.c",
             "source/fitz/draw-rasterize.c",
             "source/fitz/draw-scale-simple.c",
             "source/fitz/draw-unpack.c",
@@ -745,19 +750,25 @@ pub fn build(b: *std.Build) void {
         .files = &.{
             "source/xps/xps-common.c",
             "source/xps/xps-doc.c",
-            "source/xps/xps-glyphs.c",
-            "source/xps/xps-gradient.c",
             "source/xps/xps-image.c",
             "source/xps/xps-link.c",
             "source/xps/xps-outline.c",
-            "source/xps/xps-path.c",
             "source/xps/xps-resource.c",
-            "source/xps/xps-tile.c",
             "source/xps/xps-util.c",
             "source/xps/xps-zip.c",
         },
         .flags = mupdf_cflags,
     });
+    // Files that carry patches (patches/README.md), each replacing its entry
+    // in the source lists above. XPS: infinite loops on a number after
+    // closepath and on unparsable glyph indices, unbounded gradient repeat and
+    // tile counts. Stroker (all formats): dashing huge or squashed segments,
+    // round joins and caps of huge width.
+    addPatchedMupdfSource(b, mupdf_c_module, mupdf_patches, "source/xps/xps-path.c", &.{"0001-xps-closepath-number-infinite-loop.patch"}, mupdf_cflags);
+    addPatchedMupdfSource(b, mupdf_c_module, mupdf_patches, "source/xps/xps-glyphs.c", &.{"0002-xps-glyph-indices-infinite-loop.patch"}, mupdf_cflags);
+    addPatchedMupdfSource(b, mupdf_c_module, mupdf_patches, "source/xps/xps-gradient.c", &.{"0003-xps-gradient-unbounded-repeats.patch"}, mupdf_cflags);
+    addPatchedMupdfSource(b, mupdf_c_module, mupdf_patches, "source/xps/xps-tile.c", &.{"0004-xps-tile-grid-overflow.patch"}, mupdf_cflags);
+    addPatchedMupdfSource(b, mupdf_c_module, mupdf_patches, "source/fitz/draw-path.c", &.{ "0005-stroke-dash-huge-lengths.patch", "0006-stroke-round-arc-segment-cap.patch" }, mupdf_cflags);
 
     // ============================================
     // MuPDF SVG sources
@@ -972,6 +983,7 @@ pub fn build(b: *std.Build) void {
             "src/mupdf_shim_drawings.c",
             "src/mupdf_shim_image_info.c",
             "src/mupdf_shim_images.c",
+            "src/mupdf_shim_cancel.c",
         },
         .flags = mupdf_cflags,
     });
@@ -1124,8 +1136,44 @@ pub fn build(b: *std.Build) void {
         run_fuzz.addArgs(args);
     }
 
-    const fuzz_step = b.step("fuzz", "Run the mutation fuzz loop (args: iterations seed corpus_dir)");
+    const fuzz_step = b.step("fuzz", "Run the mutation fuzz loop (args: iterations seed corpus_dir cancel_every)");
     fuzz_step.dependOn(&run_fuzz.step);
+
+    // Cost of an idle CancelToken (benchmarks/cancel_overhead_bench.zig)
+    const cancel_bench_module = b.createModule(.{
+        .root_source_file = b.path("benchmarks/cancel_overhead_bench.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    cancel_bench_module.addImport("mupdf", mupdf_module);
+    const cancel_bench_exe = b.addExecutable(.{
+        .name = "mupdf-cancel-bench",
+        .root_module = cancel_bench_module,
+    });
+    b.installArtifact(cancel_bench_exe);
+    const run_cancel_bench = b.addRunArtifact(cancel_bench_exe);
+    run_cancel_bench.step.dependOn(b.getInstallStep());
+    if (b.args) |args| run_cancel_bench.addArgs(args);
+    const cancel_bench_step = b.step("bench-cancel", "Time page operations without, with and with an armed CancelToken (args: file [page] [rounds])");
+    cancel_bench_step.dependOn(&run_cancel_bench.step);
+
+    // Structure-aware XPS page fuzz loop (tests/fuzz_xps.zig)
+    const fuzz_xps_module = b.createModule(.{
+        .root_source_file = b.path("tests/fuzz_xps.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    fuzz_xps_module.addImport("mupdf", mupdf_module);
+    const fuzz_xps_exe = b.addExecutable(.{
+        .name = "mupdf-fuzz-xps",
+        .root_module = fuzz_xps_module,
+    });
+    b.installArtifact(fuzz_xps_exe);
+    const run_fuzz_xps = b.addRunArtifact(fuzz_xps_exe);
+    run_fuzz_xps.step.dependOn(b.getInstallStep());
+    if (b.args) |args| run_fuzz_xps.addArgs(args);
+    const fuzz_xps_step = b.step("fuzz-xps", "Run the XPS page fuzz loop (args: iterations seed)");
+    fuzz_xps_step.dependOn(&run_fuzz_xps.step);
 
     // ============================================
     // In-process engine benchmark
@@ -1351,4 +1399,39 @@ pub fn build(b: *std.Build) void {
         .root_module = options_bench_module,
     });
     b.installArtifact(options_bench_exe);
+}
+
+/// Compile one vendored MuPDF source file with patches from patches/mupdf
+/// applied, in the order given. The submodule is never modified:
+/// tools/apply_patch.zig writes the patched copy into the build cache, and
+/// fails the build if a patch no longer applies. With `-Dmupdf-patches=false`
+/// the upstream file is compiled as it is.
+fn addPatchedMupdfSource(
+    b: *std.Build,
+    module: *std.Build.Module,
+    apply: bool,
+    comptime source: []const u8,
+    patches: []const []const u8,
+    flags: []const []const u8,
+) void {
+    var file = b.path(".context/mupdf/" ++ source);
+    if (apply) {
+        const tool = b.addExecutable(.{
+            .name = "apply-patch",
+            .root_module = b.createModule(.{
+                .root_source_file = b.path("tools/apply_patch.zig"),
+                .target = b.graph.host,
+            }),
+        });
+        for (patches) |patch| {
+            const run = b.addRunArtifact(tool);
+            run.addFileArg(file);
+            run.addFileArg(b.path(b.fmt("patches/mupdf/{s}", .{patch})));
+            file = run.addOutputFileArg(std.fs.path.basename(source));
+        }
+        // The patched copy lives in the cache, so its `#include "xps-imp.h"`
+        // style includes need the original directory on the include path.
+        module.addIncludePath(b.path(".context/mupdf/" ++ comptime std.fs.path.dirname(source).?));
+    }
+    module.addCSourceFile(.{ .file = file, .flags = flags });
 }

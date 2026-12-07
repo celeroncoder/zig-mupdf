@@ -1,0 +1,21 @@
+diff --git a/source/xps/xps-glyphs.c b/source/xps/xps-glyphs.c
+index 82eb66d..e9ba790 100644
+--- a/source/xps/xps-glyphs.c
++++ b/source/xps/xps-glyphs.c
+@@ -486,6 +486,16 @@ xps_parse_glyphs_imp(fz_context *ctx, xps_document *doc, fz_matrix ctm,
+ 				if (is && *is)
+ 				{
+ 					is = xps_parse_glyph_metrics(is, &advance, &u_offset, &v_offset, bidi_level);
++					if (*is && *is != ';')
++					{
++						/* Not the end of this glyph's entry: nothing
++						 * would ever consume this character, and we
++						 * would add glyphs forever. Skip the rest of
++						 * the entry. */
++						fz_warn(ctx, "ignoring invalid data in glyph indices");
++						while (*is && *is != ';')
++							is ++;
++					}
+ 					if (*is == ';')
+ 						is ++;
+ 				}

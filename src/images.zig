@@ -7,6 +7,7 @@
 const std = @import("std");
 const c = @import("c.zig");
 const Error = @import("error.zig").Error;
+const cancel = @import("cancel.zig");
 const document = @import("document.zig");
 const Document = document.Document;
 const Page = document.Page;
@@ -53,6 +54,7 @@ pub fn pageImages(page: *Page, allocator: std.mem.Allocator) Error![]ImageInfo {
     _ = page.doc.asPdf() orelse return Error.NotAPdf;
     const ctx = page.doc.ctx.ptr;
     const pdf_page = c.c.pdf_page_from_fz_page(ctx, page.ptr) orelse return Error.NotAPdf;
+    try cancel.check(ctx);
 
     var entries: [*c]c.c.mupdf_shim_image_entry = null;
     const count = c.c.mupdf_shim_page_image_list(ctx, pdf_page, 1, &entries);
@@ -126,6 +128,9 @@ pub const ExtractedImage = struct {
 pub fn extractImage(doc: *Document, allocator: std.mem.Allocator, xref: i32) Error!ExtractedImage {
     const pdf_doc = doc.asPdf() orelse return Error.NotAPdf;
     const ctx = doc.ctx.ptr;
+    // MuPDF has no cookie for decoding an image: one extraction cannot be
+    // interrupted, but a loop over images stops here.
+    try cancel.check(ctx);
 
     var out: c.c.mupdf_shim_extracted_image = undefined;
     switch (c.c.mupdf_shim_extract_image(ctx, pdf_doc, xref, &out)) {

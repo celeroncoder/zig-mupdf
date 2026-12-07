@@ -107,6 +107,7 @@ pub const InsertPdfOptions = @import("document.zig").InsertPdfOptions;
 pub const TocEntry = @import("document.zig").TocEntry;
 pub const Colorspace = @import("document.zig").Colorspace;
 pub const RenderOptions = @import("document.zig").RenderOptions;
+pub const OpenOptions = @import("document.zig").OpenOptions;
 pub const RedactOptions = @import("document.zig").RedactOptions;
 pub const RedactImages = @import("document.zig").RedactImages;
 pub const RedactLineArt = @import("document.zig").RedactLineArt;
@@ -120,12 +121,19 @@ pub const BlockList = @import("text_modes.zig").BlockList;
 pub const Span = @import("text_modes.zig").Span;
 pub const SpanFlags = @import("text_modes.zig").SpanFlags;
 pub const SpanIterator = @import("text_modes.zig").SpanIterator;
+// Cancellation and deadlines for page operations (see cancel.zig)
+pub const CancelToken = @import("cancel.zig").CancelToken;
+pub const Watchdog = @import("cancel.zig").Watchdog;
 // Parallel batch operations (multi-threaded text extraction / rendering)
 pub const batch = @import("batch.zig");
 
 /// How the bundled MuPDF was built (`zig build -Dcjk-fonts=... -Dhtml=...`):
-/// `build_options.cjk_fonts` and `build_options.html`.
+/// `build_options.cjk_fonts`, `build_options.html` and
+/// `build_options.mupdf_patches` (patches/README.md).
 pub const build_options = @import("build_options");
+
+/// Test support: a leak-checkable allocator for MuPDF's own allocations.
+pub const testing = @import("testing.zig");
 
 // Error handling
 pub const Error = @import("error.zig").Error;
@@ -156,4 +164,6 @@ test {
     _ = @import("migration_guide_test.zig");
     _ = @import("batch.zig");
     _ = @import("image_info_test.zig");
+    _ = @import("cancel_test.zig");
+    _ = @import("testing.zig");
 }

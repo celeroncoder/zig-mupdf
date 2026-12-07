@@ -1,0 +1,22 @@
+diff --git a/source/xps/xps-path.c b/source/xps/xps-path.c
+index af66d2b..225d1a9 100644
+--- a/source/xps/xps-path.c
++++ b/source/xps/xps-path.c
+@@ -309,7 +309,17 @@ xps_parse_abbreviated_geometry(fz_context *ctx, xps_document *doc, char *geom, i
+ 		{
+ 			cmd = args[i][0];
+ 			if (cmd == '+' || cmd == '.' || cmd == '-' || (cmd >= '0' && cmd <= '9'))
++			{
+ 				cmd = old; /* it's a number, repeat old command */
++				if (cmd == 'Z' || cmd == 'z')
++				{
++					/* closepath takes no arguments, so repeating it
++					 * would never consume the number: skip it. */
++					fz_warn(ctx, "ignoring number after closepath");
++					i ++;
++					continue;
++				}
++			}
+ 			else
+ 				i ++;
+ 

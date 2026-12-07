@@ -29,6 +29,7 @@ const Error = @import("error.zig").Error;
 const Context = @import("context.zig").Context;
 const text_modes = @import("text_modes.zig");
 const image_api = @import("images.zig");
+const cancel = @import("cancel.zig");
 const build_options = @import("build_options");
 
 /// An image file extracted from a PDF (see images.zig).
@@ -450,6 +451,27 @@ pub const Colorspace = enum {
     }
 };
 
+/// Options for `Document.openFromMemoryWith`.
+pub const OpenOptions = struct {
+    /// The type the caller declares: a MIME type or a file extension
+    /// (`"application/pdf"`, `".pdf"`, `"pdf"`).
+    magic: []const u8 = "application/pdf",
+    /// Open with the handler of the declared type only.
+    ///
+    /// By default (false) `magic` is only a hint, as in MuPDF and PyMuPDF:
+    /// every compiled-in handler looks at the content first and any match
+    /// outranks the declared type, so bytes declared as `"application/pdf"`
+    /// that are really an XPS, SVG, EPUB, HTML page, Office file or image
+    /// open as that. With true the content is never consulted: the open
+    /// fails with `OpenFailed` unless the declared type's handler accepts
+    /// the bytes. Use it whenever the input is untrusted and only one format
+    /// is expected; each extra format is extra parser to attack.
+    strict_format: bool = false,
+    /// Take a private copy of the bytes (see `openFromMemoryCopy`). When
+    /// false they are borrowed (see `openFromMemory`).
+    copy: bool = false,
+};
+
 /// Options for `Page.render` (PyMuPDF `page.get_pixmap()`).
 pub const RenderOptions = struct {
     /// Transformation applied to the page (zoom, rotation, ...).
@@ -610,7 +632,7 @@ pub const Document = struct {
     /// (Earlier versions silently duplicated `data` on every open, which
     /// cost about 1 ms for a 7 MB file and 22 ms for a 50 MB one.)
     pub fn openFromMemory(ctx: *Context, data: []const u8, magic: []const u8) Error!Self {
-        return openFromMemoryImpl(ctx, data, magic, false);
+        return openFromMemoryImpl(ctx, data, magic, false, false);
     }
 
     /// Open a document from memory, taking a private copy of `data`.
@@ -619,10 +641,32 @@ pub const Document = struct {
     /// allocation and memcpy of the whole buffer; prefer `openFromMemory`
     /// when the buffer outlives the document anyway.
     pub fn openFromMemoryCopy(ctx: *Context, data: []const u8, magic: []const u8) Error!Self {
-        return openFromMemoryImpl(ctx, data, magic, true);
+        return openFromMemoryImpl(ctx, data, magic, true, false);
     }
 
-    fn openFromMemoryImpl(ctx: *Context, data: []const u8, magic: []const u8, copy: bool) Error!Self {
+    /// Open a document from memory with explicit `OpenOptions`: the declared
+    /// type, whether it is binding (`strict_format`) and whether the bytes
+    /// are copied. `openFromMemory(ctx, data, magic)` is
+    /// `openFromMemoryWith(ctx, data, .{ .magic = magic })`.
+    pub fn openFromMemoryWith(ctx: *Context, data: []const u8, options: OpenOptions) Error!Self {
+        return openFromMemoryImpl(ctx, data, options.magic, options.copy, options.strict_format);
+    }
+
+    /// Open `data` as a PDF and as nothing else, without copying it (the
+    /// lifetime rules of `openFromMemory` apply).
+    ///
+    /// `openFromMemory(ctx, data, "application/pdf")` does not do that, and
+    /// neither does PyMuPDF's `open("pdf", data)` / `filetype="pdf"`: both
+    /// let MuPDF pick the handler from the content, so an XPS, SVG, EPUB,
+    /// HTML page or image is opened as what it is. Here only MuPDF's PDF
+    /// parser sees the bytes, and anything it cannot read (or repair) as a
+    /// PDF is `OpenFailed`. This is the open for untrusted uploads to a
+    /// PDF-only service.
+    pub fn openPdfFromMemory(ctx: *Context, data: []const u8) Error!Self {
+        return openFromMemoryImpl(ctx, data, "application/pdf", false, true);
+    }
+
+    fn openFromMemoryImpl(ctx: *Context, data: []const u8, magic: []const u8, copy: bool, strict: bool) Error!Self {
         // Ensure magic is null-terminated
         var magic_buf: [256]u8 = undefined;
         if (magic.len >= magic_buf.len) {
@@ -633,7 +677,9 @@ pub const Document = struct {
 
         // Safe shims that handle fz_try/fz_catch. The document keeps a
         // reference to the fz_buffer; only the copying variant owns the bytes.
-        const doc = if (copy)
+        const doc = if (strict)
+            c.c.mupdf_shim_open_document_strict(ctx.ptr, &magic_buf, data.ptr, data.len, @intFromBool(copy))
+        else if (copy)
             c.c.mupdf_shim_open_document_with_buffer(ctx.ptr, &magic_buf, data.ptr, data.len)
         else
             c.c.mupdf_shim_open_document_with_shared_buffer(ctx.ptr, &magic_buf, data.ptr, data.len);
@@ -1179,6 +1225,7 @@ pub const Page = struct {
 
     /// Load a page from a document.
     pub fn load(doc: *Document, page_num: i32) Error!Self {
+        try cancel.check(doc.ctx.ptr);
         if (page_num < 0 or page_num >= try doc.pageCount()) {
             return Error.PageOutOfRange;
         }
@@ -1242,7 +1289,7 @@ pub const Page = struct {
     /// first path. Fails only if MuPDF throws before a path is found.
     pub fn hasDrawings(self: *Self) Error!bool {
         const rc = c.c.mupdf_shim_page_has_drawings(self.doc.ctx.ptr, self.ptr);
-        if (rc < 0) return Error.MupdfError;
+        if (rc < 0) return cancel.errorOr(self.doc.ctx.ptr, Error.MupdfError);
         return rc != 0;
     }
 
@@ -1255,7 +1302,7 @@ pub const Page = struct {
     /// answer is enough.
     pub fn countDrawings(self: *Self) Error!usize {
         const n = c.c.mupdf_shim_page_count_drawings(self.doc.ctx.ptr, self.ptr);
-        if (n < 0) return Error.MupdfError;
+        if (n < 0) return cancel.errorOr(self.doc.ctx.ptr, Error.MupdfError);
         return @intCast(n);
     }
 
@@ -1310,7 +1357,7 @@ pub const Page = struct {
             clip_ptr,
             if (options.annots) 1 else 0,
         );
-        if (pixmap == null) return Error.PixmapCreationFailed;
+        if (pixmap == null) return cancel.errorOr(ctx_ptr, Error.PixmapCreationFailed);
 
         if (options.dpi) |dpi| {
             const res: c_int = @intFromFloat(@round(dpi));
@@ -1418,7 +1465,7 @@ pub const Page = struct {
         );
 
         if (pixmap == null) {
-            return Error.PixmapCreationFailed;
+            return cancel.errorOr(self.doc.ctx.ptr, Error.PixmapCreationFailed);
         }
 
         return Pixmap{
@@ -1502,7 +1549,7 @@ pub const Page = struct {
             c.c.mupdf_shim_new_stext_page_with_annots(self.doc.ctx.ptr, self.ptr, &c_opts)
         else
             c.c.mupdf_shim_new_stext_page(self.doc.ctx.ptr, self.ptr, &c_opts);
-        if (stext == null) return Error.TextExtractionFailed;
+        if (stext == null) return cancel.errorOr(self.doc.ctx.ptr, Error.TextExtractionFailed);
         return TextPage{ .ptr = stext.?, .ctx_ptr = self.doc.ctx.ptr };
     }
 
@@ -1539,7 +1586,7 @@ pub const Page = struct {
             max_hits,
         );
 
-        if (count < 0) return Error.SearchFailed;
+        if (count < 0) return cancel.errorOr(self.doc.ctx.ptr, Error.SearchFailed);
         if (count == 0) {
             const empty = allocator.alloc(SearchHit, 0) catch return Error.OutOfMemory;
             return empty;

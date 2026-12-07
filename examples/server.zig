@@ -28,6 +28,38 @@
 //! instead of each spawning a full set; a request that finds the budget used
 //! up still runs, on its worker thread alone. Pages whose text the worker's
 //! document cache already holds are not extracted again (see DocCache).
+//!
+//! Untrusted uploads: three switches bound what a hostile file can do
+//! (docs/PROCESSING_LIMITS.md has the details and the measurements).
+//!
+//! `--process-timeout-ms N` (default 30000, 0 = off) is a per-request
+//! processing deadline. Each worker has a `mupdf.CancelToken` on its context
+//! and one `mupdf.Watchdog` thread expires it N ms after the worker picked
+//! the request up; MuPDF then stops interpreting the page and the client gets
+//! `422 Unprocessable Entity` with `{"error":"Processing deadline exceeded"}`
+//! (422, like the other "this document cannot be processed" answers, and not
+//! 503, which this server uses for "busy, try again": retrying the same file
+//! would only burn the deadline again). The worker, its context and its
+//! document cache carry on; the document is dropped from the cache.
+//!
+//! The deadline is cooperative (see `mupdf.CancelToken`): MuPDF polls it
+//! between page operators, not inside one of them. Opening or repairing a
+//! document, decoding one image, filling or stroking one path, painting one
+//! shading and laying out an EPUB/HTML document all run to their end first.
+//! `--stuck-exit-ms M` (default 60000, 0 = never) covers that: when a worker
+//! is still busy M ms after its deadline fired, the server logs it and exits
+//! with status 70, so that a supervisor restarts it instead of a core
+//! staying pinned for good. Requests in flight on other workers are lost
+//! with it. Run the server under a supervisor (systemd `Restart=always`, a
+//! container restart policy), or pass `--stuck-exit-ms 0` to keep it running
+//! with one worker fewer.
+//!
+//! `--pdf-only` opens uploads with MuPDF's PDF parser and nothing else.
+//! Without it MuPDF picks the format from the content, so a file sent as
+//! `application/pdf` may be an XPS, SVG, EPUB, HTML page, Office file, comic
+//! archive or image and is processed as such; with it those get
+//! `400 Failed to open PDF`. Recommended whenever only PDFs are expected:
+//! every other format is more parser for a hostile file to aim at.
 
 const std = @import("std");
 const mupdf = @import("mupdf");
@@ -73,7 +105,21 @@ const Config = struct {
     doc_cache_mb: usize = 64,
     /// Max documents each worker keeps open.
     doc_cache_entries: usize = 8,
+    /// Processing deadline per request, from the moment a worker picks it
+    /// up; 0 disables it. See the module documentation.
+    process_timeout_ms: u32 = 30_000,
+    /// Exit (status 70) when a worker is still busy this long after its
+    /// processing deadline fired; 0 = never. Inactive without a deadline.
+    stuck_exit_ms: u32 = 60_000,
+    /// Open uploads as PDF only, never as whatever the content looks like.
+    pdf_only: bool = false,
 };
+
+/// Answer to a request that ran into `--process-timeout-ms`.
+const deadline_status = "422 Unprocessable Entity";
+const deadline_message = "Processing deadline exceeded";
+/// Exit status of `--stuck-exit-ms` (EX_SOFTWARE).
+const stuck_exit_status = 70;
 
 // ============================================
 // HTTP Parsing (minimal, fast)
@@ -249,6 +295,15 @@ fn sendError(out: *Out, status: []const u8, msg: []const u8) void {
     sendFull(out, status, "application/json", body);
 }
 
+/// Error response for a failed MuPDF call: the deadline answer if that is why
+/// it failed, otherwise `status` and `msg`.
+fn sendOpError(out: *Out, err: mupdf.Error, status: []const u8, msg: []const u8) void {
+    switch (err) {
+        error.Timeout, error.Aborted => sendError(out, deadline_status, deadline_message),
+        else => sendError(out, status, msg),
+    }
+}
+
 /// Error response on a connection that is closed right after.
 fn sendErrorClose(stream: std.net.Stream, status: []const u8, msg: []const u8) void {
     var out = Out{ .stream = stream };
@@ -326,6 +381,8 @@ const DocCache = struct {
     seen: [seen_capacity]u64 = undefined,
     seen_len: usize = 0,
     seen_next: usize = 0,
+    /// `--pdf-only`: open with MuPDF's PDF parser only (see `openDoc`).
+    pdf_only: bool = false,
 
     const seen_capacity = 64;
 
@@ -354,6 +411,13 @@ const DocCache = struct {
         var seed: u64 = undefined;
         std.crypto.random.bytes(std.mem.asBytes(&seed));
         return .{ .ctx = ctx, .max_bytes = max_bytes, .max_entries = max_entries, .seed = seed };
+    }
+
+    /// Every open of an upload goes through here. Uploads are declared as
+    /// PDF; unless `pdf_only` is set MuPDF still opens them as whatever
+    /// their content is.
+    fn openDoc(self: *DocCache, data: []const u8) mupdf.Error!mupdf.Document {
+        return mupdf.Document.openFromMemoryWith(self.ctx, data, .{ .magic = "application/pdf", .strict_format = self.pdf_only });
     }
 
     fn deinit(self: *DocCache) void {
@@ -448,7 +512,7 @@ const DocCache = struct {
     /// before the next `open` on this cache.
     fn open(self: *DocCache, data: []const u8, out_ref: *Ref) mupdf.Error!void {
         if (try self.openCached(data, out_ref)) return;
-        out_ref.* = .{ .doc = undefined, .temp = try mupdf.Document.openFromMemory(self.ctx, data, "application/pdf") };
+        out_ref.* = .{ .doc = undefined, .temp = try self.openDoc(data) };
         out_ref.doc = &out_ref.temp.?;
     }
 
@@ -489,7 +553,7 @@ const DocCache = struct {
             allocator.destroy(e);
             return null;
         };
-        var doc = mupdf.Document.openFromMemory(self.ctx, bytes, "application/pdf") catch |err| {
+        var doc = self.openDoc(bytes) catch |err| {
             allocator.free(bytes);
             allocator.destroy(e);
             return err;
@@ -575,7 +639,11 @@ fn handleInfo(cache: *DocCache, out: *Out, form: FormData) void {
     const show: i32 = @min(page_count, 50);
     var i: i32 = 0;
     while (i < show) : (i += 1) {
-        var page = doc.loadPage(i) catch continue;
+        var page = doc.loadPage(i) catch |err| switch (err) {
+            // Past the deadline: do not answer with half the pages.
+            error.Timeout, error.Aborted => return sendOpError(out, err, "", ""),
+            else => continue,
+        };
         defer page.deinit();
         const b = page.bounds() catch continue;
         if (pl > 1) { pages_buf[pl] = ','; pl += 1; }
@@ -614,9 +682,9 @@ fn handleText(cache: *DocCache, out: *Out, form: FormData) void {
     var owned_text: ?[]u8 = null;
     defer if (owned_text) |t| allocator.free(t);
     const text: []const u8 = cache.cachedText(&ref, form.page) orelse blk: {
-        var page = doc.loadPage(form.page) catch { sendError(out, "500 Internal Server Error", "Load page failed"); return; };
+        var page = doc.loadPage(form.page) catch |err| { sendOpError(out, err, "500 Internal Server Error", "Load page failed"); return; };
         defer page.deinit();
-        const t = page.getText(allocator) catch { sendError(out, "500 Internal Server Error", "Text extraction failed"); return; };
+        const t = page.getText(allocator) catch |err| { sendOpError(out, err, "500 Internal Server Error", "Text extraction failed"); return; };
         owned_text = t;
         cache.storeText(&ref, form.page, t);
         break :blk t;
@@ -743,8 +811,12 @@ fn handleTextAll(cache: *DocCache, out: *Out, form: FormData) void {
             .end = span_end,
             .max_threads = 1 + spare,
             .quiet = true,
+            .strict_format = cache.pdf_only,
+            // The batch runs on its own contexts; this covers all of them.
+            .cancel = cache.ctx.cancelToken(),
         }) catch |err| {
             switch (err) {
+                error.Timeout, error.Aborted => sendOpError(out, err, "", ""),
                 error.OpenFailed => sendError(out, "400 Bad Request", "Failed to open PDF"),
                 error.InvalidArgument, error.PageOutOfRange => sendError(out, "400 Bad Request", "Invalid page range"),
                 error.NeedsPassword, error.InvalidPassword => sendError(out, "422 Unprocessable Entity", "Document requires a password"),
@@ -833,10 +905,10 @@ fn handleSearch(cache: *DocCache, out: *Out, form: FormData) void {
         sendError(out, "400 Bad Request", "Page out of range"); return;
     }
 
-    var page = doc.loadPage(form.page) catch { sendError(out, "500 Internal Server Error", "Load failed"); return; };
+    var page = doc.loadPage(form.page) catch |err| { sendOpError(out, err, "500 Internal Server Error", "Load failed"); return; };
     defer page.deinit();
 
-    const hits = page.search(query, allocator) catch { sendError(out, "500 Internal Server Error", "Search failed"); return; };
+    const hits = page.search(query, allocator) catch |err| { sendOpError(out, err, "500 Internal Server Error", "Search failed"); return; };
     defer allocator.free(hits);
 
     var buf: [32768]u8 = undefined;
@@ -879,13 +951,13 @@ fn handleRender(cache: *DocCache, out: *Out, form: FormData) void {
         sendError(out, "400 Bad Request", "Page out of range"); return;
     }
 
-    var page = doc.loadPage(form.page) catch { sendError(out, "500 Internal Server Error", "Load failed"); return; };
+    var page = doc.loadPage(form.page) catch |err| { sendOpError(out, err, "500 Internal Server Error", "Load failed"); return; };
     defer page.deinit();
     const t_load = timer.lap();
 
     const scale = if (form.scale > 0 and form.scale <= 10) form.scale else 1.0;
 
-    var pixmap = page.toPixmap(scale, 0.0) catch { sendError(out, "500 Internal Server Error", "Render failed"); return; };
+    var pixmap = page.toPixmap(scale, 0.0) catch |err| { sendOpError(out, err, "500 Internal Server Error", "Render failed"); return; };
     defer pixmap.deinit();
     const t_render = timer.lap();
 
@@ -1041,13 +1113,82 @@ const Worker = struct {
     cache: DocCache,
     queue: *JobQueue,
     handback: *Handback,
+    /// Attached to this worker's context; fired by `deadline.watchdog`.
+    token: mupdf.CancelToken = .{},
+    deadline: ?*Deadline = null,
+    /// `Deadline.clock` reading when the current request started; 0 = idle.
+    busy_since_ns: std.atomic.Value(u64) = .init(0),
 };
+
+/// `--process-timeout-ms`: one watchdog for every worker's token.
+const Deadline = struct {
+    watchdog: mupdf.Watchdog = .{},
+    timeout_ns: u64,
+    clock: std.time.Timer,
+
+    /// Start the clock on a request. Returns false if the worker has no
+    /// deadline.
+    fn begin(w: *Worker) bool {
+        const self = w.deadline orelse return false;
+        w.busy_since_ns.store(@max(1, self.clock.read()), .monotonic);
+        self.watchdog.arm(&w.token, self.timeout_ns);
+        return true;
+    }
+
+    /// Stop the clock and make the worker's token good for the next request.
+    /// Returns whether the deadline fired.
+    fn end(w: *Worker) bool {
+        const self = w.deadline orelse return false;
+        self.watchdog.disarm(&w.token);
+        const fired = w.token.isCancelled();
+        w.token.reset();
+        w.busy_since_ns.store(0, .monotonic);
+        return fired;
+    }
+};
+
+/// Serve one request under the worker's processing deadline.
+fn serveWithDeadline(w: *Worker, out: *Out, raw: []const u8) void {
+    _ = Deadline.begin(w);
+    serveRequest(&w.cache, out, raw);
+    if (Deadline.end(w)) {
+        const line_end = std.mem.indexOfAny(u8, raw, "\r\n") orelse raw.len;
+        std.debug.print("  deadline: {s} stopped after {d} ms\n", .{ raw[0..@min(line_end, 80)], w.deadline.?.timeout_ns / std.time.ns_per_ms });
+    }
+}
+
+/// `--stuck-exit-ms`, and a log line when a worker overruns its deadline:
+/// the deadline is cooperative, so a worker whose MuPDF call does not poll
+/// the cookie keeps running after the token fired.
+fn stuckMonitor(workers: []Worker, deadline: *Deadline, stuck_exit_ms: u32) void {
+    const warn_after_ns: u64 = std.time.ns_per_s;
+    const exit_after_ns = @as(u64, stuck_exit_ms) * std.time.ns_per_ms;
+    const warned = allocator.alloc(u64, workers.len) catch return;
+    @memset(warned, 0);
+    while (true) {
+        std.Thread.sleep(100 * std.time.ns_per_ms);
+        const now = deadline.clock.read();
+        for (workers, warned, 0..) |*w, *warned_for, i| {
+            const since = w.busy_since_ns.load(.monotonic);
+            if (since == 0 or now < since + deadline.timeout_ns) continue;
+            const over_ns = now - since - deadline.timeout_ns;
+            if (stuck_exit_ms != 0 and over_ns >= exit_after_ns) {
+                std.debug.print("  worker {d} is still busy {d} ms after its processing deadline: exiting ({d}) so the supervisor restarts the server\n", .{ i, over_ns / std.time.ns_per_ms, stuck_exit_status });
+                std.process.exit(stuck_exit_status);
+            }
+            if (over_ns >= warn_after_ns and warned_for.* != since) {
+                warned_for.* = since;
+                std.debug.print("  worker {d} has not returned {d} ms after its processing deadline (MuPDF is in a step that does not poll the cookie)\n", .{ i, over_ns / std.time.ns_per_ms });
+            }
+        }
+    }
+}
 
 fn workerMain(w: *Worker) void {
     while (true) {
         var job = w.queue.pop();
         var out = Out{ .stream = job.stream, .keep_alive = job.keep_alive };
-        serveRequest(&w.cache, &out, job.data.items[0..job.request_len]);
+        serveWithDeadline(w, &out, job.data.items[0..job.request_len]);
         if (out.keep_alive and out.ok) {
             // Hand the connection back with a fresh, small buffer holding only
             // the pipelined bytes, so idle connections do not pin large uploads.
@@ -1374,6 +1515,7 @@ const Reader = struct {
 
 fn parseArgs() !Config {
     var cfg = Config{};
+    var stuck_exit_given = false;
     var args = std.process.args();
     _ = args.skip();
     while (args.next()) |arg| {
@@ -1395,6 +1537,14 @@ fn parseArgs() !Config {
                 \\  --doc-cache N           per-worker cache of parsed documents, in MiB
                 \\                          (default 64; 0 disables)
                 \\  --doc-cache-entries N   max documents cached per worker (default 8)
+                \\  --process-timeout-ms N  processing deadline per request; past it the client
+                \\                          gets 422 "Processing deadline exceeded"
+                \\                          (default 30000; 0 disables)
+                \\  --stuck-exit-ms N       exit with status 70 if a worker is still busy N ms
+                \\                          after its deadline fired, for a supervisor to
+                \\                          restart the server (default 60000; 0 = never)
+                \\  --pdf-only              open uploads as PDF only; anything else gets 400
+                \\                          (default: MuPDF picks the format from the content)
                 \\
             , .{});
             std.process.exit(0);
@@ -1405,6 +1555,10 @@ fn parseArgs() !Config {
         }
         if (std.mem.eql(u8, arg, "--shared-store")) {
             cfg.shared_store = true;
+            continue;
+        }
+        if (std.mem.eql(u8, arg, "--pdf-only")) {
+            cfg.pdf_only = true;
             continue;
         }
         const value = args.next() orelse return error.MissingValue;
@@ -1430,6 +1584,11 @@ fn parseArgs() !Config {
             cfg.doc_cache_mb = try std.fmt.parseInt(usize, value, 10);
         } else if (std.mem.eql(u8, arg, "--doc-cache-entries")) {
             cfg.doc_cache_entries = try std.fmt.parseInt(usize, value, 10);
+        } else if (std.mem.eql(u8, arg, "--process-timeout-ms")) {
+            cfg.process_timeout_ms = try std.fmt.parseInt(u32, value, 10);
+        } else if (std.mem.eql(u8, arg, "--stuck-exit-ms")) {
+            cfg.stuck_exit_ms = try std.fmt.parseInt(u32, value, 10);
+            stuck_exit_given = true;
         } else {
             return error.UnknownOption;
         }
@@ -1438,6 +1597,11 @@ fn parseArgs() !Config {
     if (cfg.batch_threads == 0) cfg.batch_threads = std.Thread.getCpuCount() catch 1;
     if (cfg.queue_capacity == 0) cfg.queue_capacity = 1;
     if (cfg.max_connections == 0) cfg.max_connections = 1;
+    // "Stuck" is measured from the deadline, so it needs one.
+    if (cfg.process_timeout_ms == 0) {
+        if (stuck_exit_given and cfg.stuck_exit_ms != 0) return error.StuckExitNeedsProcessTimeout;
+        cfg.stuck_exit_ms = 0;
+    }
     return cfg;
 }
 
@@ -1484,16 +1648,35 @@ pub fn main() !void {
     defer allocator.free(workers);
     batch_spare_threads.store(cfg.batch_threads - 1, .monotonic);
 
+    // One watchdog thread expires the workers' tokens at their deadlines.
+    var deadline: ?Deadline = if (cfg.process_timeout_ms > 0) .{
+        .timeout_ns = @as(u64, cfg.process_timeout_ms) * std.time.ns_per_ms,
+        .clock = try std.time.Timer.start(),
+    } else null;
+    if (deadline) |*d| try d.watchdog.start();
+
     for (workers, worker_ctxs) |*w, *wctx| {
         w.* = .{ .cache = DocCache.init(wctx, cfg.doc_cache_mb << 20, cfg.doc_cache_entries), .queue = &queue, .handback = &handback };
+        w.cache.pdf_only = cfg.pdf_only;
+        if (deadline) |*d| {
+            w.deadline = d;
+            wctx.setCancelToken(&w.token);
+        }
+    }
+    for (workers) |*w| {
         const t = try std.Thread.spawn(.{}, workerMain, .{w});
         t.detach();
     }
+    if (deadline) |*d| {
+        const t = try std.Thread.spawn(.{}, stuckMonitor, .{ workers, d, cfg.stuck_exit_ms });
+        t.detach();
+    }
 
-    std.debug.print("\n  zig-mupdf server on http://localhost:{d} ({d} workers, {d} batch threads, {s} store, doc cache {d} MiB/{d} docs per worker, read timeout {d}ms, write timeout {d}ms, max header {d}B)\n\n", .{
+    std.debug.print("\n  zig-mupdf server on http://localhost:{d} ({d} workers, {d} batch threads, {s} store, doc cache {d} MiB/{d} docs per worker, read timeout {d}ms, write timeout {d}ms, max header {d}B, process timeout {d}ms, stuck exit {d}ms, {s})\n\n", .{
         cfg.port, cfg.workers, cfg.batch_threads, if (cfg.shared_store) "shared" else "per-worker",
         cfg.doc_cache_mb, cfg.doc_cache_entries, cfg.read_timeout_ms,
-        cfg.write_timeout_ms, cfg.max_header_bytes,
+        cfg.write_timeout_ms, cfg.max_header_bytes, cfg.process_timeout_ms, cfg.stuck_exit_ms,
+        if (cfg.pdf_only) "PDF only" else "any format MuPDF recognises",
     });
 
     var reader = Reader{ .cfg = cfg, .listener = listener, .queue = &queue, .handback = &handback };
@@ -1935,4 +2118,234 @@ test "handleTextAll: range errors on a cached document match the batch" {
     }
     // A client error does not evict the document.
     try testing.expectEqual(@as(usize, 1), cache.entries.items.len);
+}
+
+// ---- Processing deadline and --pdf-only (KHU-28) ----
+
+const slow_pdf_path = "tests/fixtures/slow/nested_forms.pdf";
+const xps_loop_path = "tests/fixtures/malformed_xps_closepath_loop.xps";
+
+/// A worker as main() sets it up, without the thread: its MuPDF context
+/// allocates through the leak-checking allocator, and `request` serves one
+/// request on it the way workerMain does.
+const TestWorker = struct {
+    tracking: mupdf.testing.TrackingAllocator,
+    ctx: mupdf.Context,
+    queue: JobQueue,
+    handback: Handback,
+    deadline: Deadline,
+    worker: Worker,
+    tmp: testing.TmpDir,
+
+    const Setup = struct {
+        timeout_ms: u32 = 30_000,
+        pdf_only: bool = false,
+        /// Leak-check MuPDF's allocations. Off for workers that lay out
+        /// EPUB/HTML/Office files: HarfBuzz creates process-wide singletons
+        /// through whichever context shapes text first and keeps them until
+        /// exit, which is not a per-request leak.
+        leak_check: bool = true,
+    };
+
+    /// In place: the worker points at its own context, token and watchdog.
+    fn init(self: *TestWorker, setup: Setup) !void {
+        const timeout_ms = setup.timeout_ms;
+        const pdf_only = setup.pdf_only;
+        self.tracking = mupdf.testing.TrackingAllocator.init(testing.allocator);
+        self.ctx = try mupdf.Context.initWithOptions(if (setup.leak_check) self.tracking.fzAlloc() else null, null, 32 << 20);
+        mupdf.c.c.fz_set_warning_callback(self.ctx.ptr, null, null);
+        mupdf.c.c.fz_set_error_callback(self.ctx.ptr, null, null);
+        self.queue = .{ .items = &.{} };
+        self.handback = .{ .wake_r = -1, .wake_w = -1 };
+        self.deadline = .{ .timeout_ns = @as(u64, timeout_ms) * std.time.ns_per_ms, .clock = try std.time.Timer.start() };
+        self.worker = .{ .cache = DocCache.init(&self.ctx, 64 << 20, 8), .queue = &self.queue, .handback = &self.handback };
+        self.worker.cache.pdf_only = pdf_only;
+        self.tmp = testing.tmpDir(.{});
+        if (timeout_ms > 0) {
+            try self.deadline.watchdog.start();
+            self.worker.deadline = &self.deadline;
+            self.ctx.setCancelToken(&self.worker.token);
+        }
+    }
+
+    /// Fails the test if MuPDF still holds memory after everything is closed.
+    fn deinit(self: *TestWorker) !void {
+        self.deadline.watchdog.stop();
+        self.worker.cache.deinit();
+        self.ctx.deinit();
+        self.tmp.cleanup();
+        try testing.expectEqual(@as(usize, 0), self.tracking.live_blocks);
+    }
+
+    /// POST `data` to `path` and return the whole response. Caller frees.
+    fn request(self: *TestWorker, path: []const u8, data: []const u8) ![]u8 {
+        const raw = try std.fmt.allocPrint(testing.allocator, "POST {s} HTTP/1.1\r\nContent-Length: {d}\r\n\r\n{s}", .{ path, data.len, data });
+        defer testing.allocator.free(raw);
+        const f = try self.tmp.dir.createFile("resp", .{ .read = true, .truncate = true });
+        defer f.close();
+        var out = Out{ .stream = .{ .handle = f.handle } };
+        serveWithDeadline(&self.worker, &out, raw);
+        try testing.expect(out.ok);
+        // Between requests the worker is idle and its token is as good as new.
+        try testing.expectEqual(@as(u64, 0), self.worker.busy_since_ns.load(.monotonic));
+        try testing.expect(!self.worker.token.isCancelled());
+        try testing.expect(!self.worker.token.armed);
+        try f.seekTo(0);
+        return f.readToEndAlloc(testing.allocator, 1 << 26);
+    }
+
+    fn expectStatus(self: *TestWorker, path: []const u8, data: []const u8, status: []const u8) !void {
+        const resp = try self.request(path, data);
+        defer testing.allocator.free(resp);
+        const line = resp[0 .. std.mem.indexOf(u8, resp, "\r\n") orelse resp.len];
+        try testing.expectEqualStrings(status, line["HTTP/1.1 ".len..]);
+    }
+};
+
+fn readFixture(path: []const u8) ![]u8 {
+    return std.fs.cwd().readFileAlloc(testing.allocator, path, 1 << 24);
+}
+
+test "process deadline: a page that never finishes gets 422 and the worker carries on" {
+    var tw: TestWorker = undefined;
+    try tw.init(.{ .timeout_ms = 50 });
+
+    const sample = try readFixture("tests/fixtures/text_sample.pdf");
+    defer testing.allocator.free(sample);
+    const slow = try readFixture(slow_pdf_path);
+    defer testing.allocator.free(slow);
+
+    // A normal document, twice: the second request admits it to the cache.
+    const before = try tw.request("/text", sample);
+    defer testing.allocator.free(before);
+    try testing.expect(std.mem.startsWith(u8, before, "HTTP/1.1 200 OK\r\n"));
+    try tw.expectStatus("/text", sample, "200 OK");
+    try testing.expectEqual(@as(usize, 1), tw.worker.cache.entries.items.len);
+
+    const want = "HTTP/1.1 " ++ deadline_status ++ "\r\n";
+    const want_body = "{\"error\":\"" ++ deadline_message ++ "\"}";
+    for ([_][]const u8{ "/text", "/render", "/text-all", "/text", "/render", "/text-all" }) |path| {
+        var timer = try std.time.Timer.start();
+        const resp = try tw.request(path, slow);
+        defer testing.allocator.free(resp);
+        try testing.expect(std.mem.startsWith(u8, resp, want));
+        try testing.expect(std.mem.endsWith(u8, resp, want_body));
+        // 50 ms deadline; without it these calls would run for years.
+        try testing.expect(timer.read() < 5 * std.time.ns_per_s);
+        // The slow document is seen again and again, but a document whose
+        // request failed never stays in the cache.
+        try testing.expectEqual(@as(usize, 1), tw.worker.cache.entries.items.len);
+    }
+
+    // /info does not interpret pages, so the same file is fine there.
+    try tw.expectStatus("/info", slow, "200 OK");
+
+    // The worker, its context and its cache are intact: same answer as
+    // before, served from the cached document.
+    const hits = tw.worker.cache.hits;
+    const after = try tw.request("/text", sample);
+    defer testing.allocator.free(after);
+    try testing.expectEqualStrings(before, after);
+    try testing.expect(tw.worker.cache.hits > hits);
+    try tw.expectStatus("/render", sample, "200 OK");
+    try tw.expectStatus("/text-all", sample, "200 OK");
+
+    try tw.deinit();
+}
+
+test "process deadline: off (0) and generous deadlines change nothing" {
+    const sample = try readFixture("tests/fixtures/multipage.pdf");
+    defer testing.allocator.free(sample);
+
+    var bodies: [2][3][]u8 = undefined;
+    for ([_]u32{ 0, 60_000 }, 0..) |timeout_ms, k| {
+        var tw: TestWorker = undefined;
+        try tw.init(.{ .timeout_ms = timeout_ms });
+        for ([_][]const u8{ "/text", "/info", "/render" }, 0..) |path, i| bodies[k][i] = try tw.request(path, sample);
+        try tw.deinit();
+    }
+    defer for (bodies) |set| {
+        for (set) |b| testing.allocator.free(b);
+    };
+    for (bodies[0], bodies[1]) |off, on| {
+        try testing.expect(std.mem.startsWith(u8, off, "HTTP/1.1 200 OK\r\n"));
+        try testing.expectEqualStrings(off, on);
+    }
+}
+
+test "the KHU-28 reproducer is answered promptly through the server" {
+    // An unpatched MuPDF loops forever inside one page element, where it does
+    // not poll the cookie: only the fix helps there, not the deadline.
+    if (!mupdf.build_options.mupdf_patches) return error.SkipZigTest;
+
+    const hang = try readFixture(xps_loop_path);
+    defer testing.allocator.free(hang);
+
+    var tw: TestWorker = undefined;
+    try tw.init(.{});
+    var timer = try std.time.Timer.start();
+    for ([_][]const u8{ "/text", "/render", "/text-all", "/info" }) |path| try tw.expectStatus(path, hang, "200 OK");
+    try testing.expect(timer.read() < 5 * std.time.ns_per_s);
+    try tw.deinit();
+
+    // With --pdf-only it is not even opened.
+    try tw.init(.{ .pdf_only = true });
+    for ([_][]const u8{ "/text", "/render", "/text-all", "/info" }) |path| try tw.expectStatus(path, hang, "400 Bad Request");
+    try tw.deinit();
+}
+
+test "--pdf-only: only PDFs are opened" {
+    const others = [_][]const u8{
+        "tests/fixtures/formats/sample.cbz",
+        "tests/fixtures/formats/sample.docx",
+        "tests/fixtures/formats/sample.epub",
+        "tests/fixtures/formats/sample.fb2",
+        "tests/fixtures/formats/sample.html",
+        "tests/fixtures/formats/sample.png",
+        "tests/fixtures/formats/sample.svg",
+        "tests/fixtures/formats/sample.xps",
+    };
+    const endpoints = [_][]const u8{ "/info", "/text", "/text-all", "/render" };
+
+    var strict: TestWorker = undefined;
+    try strict.init(.{ .pdf_only = true });
+    var loose: TestWorker = undefined;
+    try loose.init(.{ .leak_check = false });
+
+    var opened_loose: usize = 0;
+    for (others) |path| {
+        const data = try readFixture(path);
+        defer testing.allocator.free(data);
+        for (endpoints) |endpoint| {
+            // Twice, so the second request goes through the cache admission path.
+            try strict.expectStatus(endpoint, data, "400 Bad Request");
+            try strict.expectStatus(endpoint, data, "400 Bad Request");
+        }
+        // Without the flag MuPDF opens the upload as what it really is.
+        const resp = try loose.request("/info", data);
+        defer testing.allocator.free(resp);
+        if (std.mem.startsWith(u8, resp, "HTTP/1.1 200 OK\r\n")) {
+            try testing.expect(std.mem.indexOf(u8, resp, "\"is_pdf\":false") != null);
+            opened_loose += 1;
+        }
+    }
+    try testing.expectEqual(@as(usize, 0), strict.worker.cache.entries.items.len);
+    // XPS, SVG, CBZ and PNG in every build; EPUB, FB2, HTML and DOCX with -Dhtml.
+    try testing.expectEqual(@as(usize, if (mupdf.build_options.html) 8 else 4), opened_loose);
+
+    // PDFs are served exactly as without the flag.
+    const pdf = try readFixture("tests/fixtures/multipage.pdf");
+    defer testing.allocator.free(pdf);
+    for (endpoints) |endpoint| {
+        const a = try strict.request(endpoint, pdf);
+        defer testing.allocator.free(a);
+        const b = try loose.request(endpoint, pdf);
+        defer testing.allocator.free(b);
+        try testing.expect(std.mem.startsWith(u8, a, "HTTP/1.1 200 OK\r\n"));
+        // /text-all reports how many threads it used, which varies.
+        if (!std.mem.eql(u8, endpoint, "/text-all")) try testing.expectEqualStrings(a, b);
+    }
+
+    try strict.deinit();
+    try loose.deinit();
 }
