@@ -202,10 +202,10 @@ pub fn errorOr(ctx: *c.c.fz_context, fallback: Error) Error {
 
 /// One background thread that expires tokens at their deadlines.
 ///
-/// `arm` and `disarm` take one uncontended mutex and make no system call
-/// (except to wake the thread when nothing else is armed), so arming around
-/// every operation costs well under a microsecond. Deadlines are checked every
-/// `tick_ns`, so a token fires up to one tick late.
+/// `arm` and `disarm` take one uncontended mutex each; `arm` also wakes the
+/// thread when nothing else is armed. Together they cost about 1.5 µs around
+/// a call (`zig build bench-cancel`). Deadlines are checked every `tick_ns`,
+/// so a token fires up to one tick late.
 ///
 /// A `Watchdog` must not move after `start` and must outlive every token
 /// armed on it.

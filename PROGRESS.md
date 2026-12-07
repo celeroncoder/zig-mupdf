@@ -14,9 +14,10 @@
 | Phase 7: Advanced Features (TOC, forms) | **Complete** | included in total |
 | Phase 8: PDF Processing Server | **Partial**: `/health`, `/info`, `/text`, `/text-all`, `/search`, `/render` done (multi-threaded, hardened, per-worker document cache, keep-alive); `/merge`, `/split` not implemented | 14 (server) |
 | Verification hardening (see `VERIFICATION.md`) | **Complete** | 10 new |
+| Hostile-input time limits (see `docs/PROCESSING_LIMITS.md`) | **Complete**: `CancelToken` / `Watchdog` deadlines on every page operation, strict PDF-only open, six MuPDF stall fixes carried as patches, server `--process-timeout-ms` / `--stuck-exit-ms` / `--pdf-only` | 28 new |
 | PyMuPDF parity (see `docs/FEATURE_PARITY.md`, `docs/MIGRATION.md`) | **Partial**: text modes, render options, merge/page editing, save to memory + encryption, TOC writing, redaction, form filling done; content creation, tables, OCR and more still missing | 25 new |
 
-**Total tests passing: 216** (`zig build test --summary all`: 202 library + 14 server)
+**Total tests passing: 244** (`zig build test --summary all`: 226 library + 18 server)
 
 ---
 

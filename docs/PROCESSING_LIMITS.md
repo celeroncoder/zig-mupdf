@@ -69,7 +69,16 @@ Two loops, both under `tests/`:
 
 Results on the final build (ReleaseFast, 8 cores):
 
-FUZZ_RESULTS
+| Run | Input | Result |
+|-----|-------|--------|
+| `mupdf-fuzz 20000 3 tests/fixtures/formats` | byte mutants of one file per non-PDF format | 20,000 / 20,000, **0 hangs, 0 aborts**, 3.4 s; 1,341 mutants cancelled mid-call |
+| `mupdf-fuzz 20000 1 tests/fixtures` | byte mutants of the PDF fixtures and the four XPS reproducers | 20,000 / 20,000, **0 hangs, 0 aborts**, 35.8 s; 1,587 mutants cancelled mid-call; MuPDF memory left: 0 bytes |
+| `mupdf-fuzz-xps 200000 {1,2,3} full` | generated XPS pages, every operation including rendering | 600,000 / 600,000, **0 hangs, 0 aborts**; 190 pages stopped by the deadline |
+| `mupdf-fuzz-xps 300000 {4,5} no-render` | generated XPS pages, everything except rendering | 600,000 / 600,000, **0 hangs, 0 aborts**; 48 pages stopped by the deadline |
+
+On the build with only the KHU-28 fix the same XPS fuzzer stopped at its 10th
+page. With each fix it got further (pages 60, 168 and 929, then one stall per
+130,000 to 180,000 pages) until the runs above completed.
 
 "Stopped by the deadline" are pages that describe an enormous amount of work
 legitimately, mostly tiling brushes nested inside tiling brushes. MuPDF polls
@@ -164,16 +173,36 @@ stop MuPDF in the middle of the call (the rest fire after its last poll, and
 the call completes with the full result). After each one the same page object
 gives the same result as before, and at the end MuPDF holds no memory. The fuzz loops add random cancellation points on malformed input.
 
-**It costs nothing measurable.** `zig build bench-cancel` times every
+**It costs about 1.5 µs per call, when armed.** `zig build bench-cancel` times every
 operation on the same page without a token, with one attached, and with one
 attached and armed on a watchdog around each call (what the server does),
 interleaved and taking the fastest of 300 rounds:
 
-BENCH_RESULTS
+| Document, page | Operation | No token | Token attached | Attached and armed per call |
+|---|---|---:|---:|---:|
+| `text.pdf` p0 | `getText` | 511.7 µs | 510.8 µs (-0.18%) | 512.2 µs (+0.11%) |
+| `text.pdf` p0 | `toPixmap(2)` | 1.57 ms | 1.57 ms (-0.41%) | 1.58 ms (+0.14%) |
+| `text.pdf` p0 | `getImageInfo` | 444.0 µs | 441.6 µs (-0.53%) | 443.3 µs (-0.15%) |
+| `images.pdf` p0 | `getText` | 8.4 µs | 8.3 µs (-1.13%) | 9.9 µs (+17.79%) |
+| `images.pdf` p0 | `toPixmap(2)` | 17.38 ms | 17.38 ms (-0.00%) | 17.34 ms (-0.25%) |
+| `example.pdf` p1 | `getText` | 10.43 ms | 10.57 ms (+1.40%) | 10.56 ms (+1.31%) |
+| `example.pdf` p1 | `toPixmap(2)` | 17.79 ms | 17.90 ms (+0.63%) | 17.88 ms (+0.52%) |
+| `example.pdf` p1 | `countDrawings` | 10.10 ms | 10.12 ms (+0.17%) | 10.11 ms (+0.06%) |
+| `drawings_sample.pdf` p0 | `getText` | 6.4 µs | 6.3 µs (-1.23%) | 7.8 µs (+23.23%) |
+| `drawings_sample.pdf` p0 | `hasDrawings` | 3.8 µs | 3.8 µs (+1.00%) | 4.1 µs (+9.14%) |
+| `image_info.pdf` p0 | `getImageInfo` | 9.3 µs | 9.2 µs (-1.12%) | 10.9 µs (+16.76%) |
 
-Arming and disarming is one uncontended mutex each way. The watchdog thread
-sleeps while nothing is armed and otherwise wakes every 2 ms, so a deadline
-fires up to 2 ms late.
+All 45 measurements (9 operations on 5 documents) are in
+`benchmarks/results/cancel_overhead_2026-12-07.jsonl`. An attached token
+changes the time by between -1.4% and +1.7% (median -0.18%): the cookie is one
+counter increment and one flag test per page operator, and most of that
+spread is measurement noise. Arming and disarming around a call adds a fixed
+1.5 µs (median over the calls shorter than 1 ms), which is the wake-up of
+the idle watchdog thread; that shows as 15 to 25% on a call that takes 6 µs
+and disappears in anything longer. In the server it is 1.5 µs per request.
+
+The watchdog thread sleeps while nothing is armed and otherwise wakes every
+2 ms, so a deadline fires up to 2 ms late.
 
 ## 3. PDF-only open
 
@@ -244,4 +273,17 @@ and `/text-all`'s. Anything that is not a PDF gets `400 Failed to open PDF`.
 
 Measured through the server (ReleaseFast, `--process-timeout-ms 500`):
 
-SERVER_RESULTS
+| Upload | Endpoint | Default server | With `--pdf-only` |
+|--------|----------|----------------|-------------------|
+| KHU-28 reproducer (XPS, 1.2 KB) | `/text`, `/render` | `200` in 0.6 ms | `400` in 0.4 ms |
+| The three other XPS reproducers | `/text` | `200` in 0.4 to 0.7 ms | `400` |
+| The three stroke PDFs (0.5 KB) | `/render` | `200` in 0.8 to 4 ms | same |
+| `tests/fixtures/slow/nested_forms.pdf` (4.7 KB, 40^9 form draws per page) | `/text`, `/render`, `/search`, `/text-all` | `422` after 501 to 533 ms | same |
+| An ordinary PDF on the same worker right after | `/text` | `200` in 0.9 ms | same |
+| EPUB, SVG | `/info` | `200`, `"is_pdf":false` | `400` |
+
+And the backstop, on a build *without* the MuPDF fixes
+(`-Dmupdf-patches=false`, `--process-timeout-ms 500 --stuck-exit-ms 2000`):
+the KHU-28 reproducer on `/text` gets no answer; the server logs
+`worker 0 has not returned 1095 ms after its processing deadline` and exits
+with status 70 after 2.6 s.

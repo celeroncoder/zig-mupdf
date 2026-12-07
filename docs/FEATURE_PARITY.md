@@ -86,7 +86,7 @@ Ranked by how often they stop a migration:
 | PyMuPDF | zig-mupdf | Status | Notes |
 |---|---|---|---|
 | `pymupdf.open(path)` | `Document.open(&ctx, path)` | SUPPORTED | An explicit `Context` is required. |
-| `pymupdf.open(stream=, filetype=)` | `Document.openFromMemory(&ctx, data, magic)` | SUPPORTED | The data must outlive the document. |
+| `pymupdf.open(stream=, filetype=)` | `Document.openFromMemory(&ctx, data, magic)` | SUPPORTED | The data must outlive the document. As in PyMuPDF, the type is a hint: the content decides which format is opened. `Document.openPdfFromMemory` / `OpenOptions.strict_format` open with the declared parser only, which PyMuPDF cannot do ([PROCESSING_LIMITS.md](PROCESSING_LIMITS.md)). |
 | `pymupdf.open()` (new empty PDF) | `Document.createPdf(&ctx)` | SUPPORTED | |
 | Input formats: PDF, XPS, SVG, CBZ, images | same | SUPPORTED | See README "Supported formats". |
 | Input formats: EPUB, MOBI, FB2, HTML/XHTML, TXT, Office | same | SUPPORTED | Needs the HTML engine (`-Dhtml`, on by default, see [BUILD_OPTIONS.md](BUILD_OPTIONS.md)). Laid out at 400 x 600 pt with 11 pt text like PyMuPDF, so pages and text match; text in scripts that need the Noto fonts (Arabic, Hebrew, Devanagari, ...) wraps differently. Markdown is not built. |

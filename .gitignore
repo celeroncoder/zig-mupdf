@@ -29,6 +29,7 @@ venv/
 benchmarks/results/*
 !benchmarks/results/before_after_*
 !benchmarks/results/parity_*
+!benchmarks/results/cancel_overhead_*
 
 # Rendered test outputs
 *.png
